@@ -15,6 +15,9 @@ const SESSION_SECONDS = 12 * 60 * 60; // a working day
 const LOGIN_PATH = '/login';
 const PUBLIC_PATHS = ['/assets/logo-bir.svg']; // shown on the sign-in page itself
 
+const EYE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg>';
+
 const pass = () => new Response(null, { headers: { 'x-middleware-next': '1' } });
 
 async function sessionToken(user, password) {
@@ -56,6 +59,12 @@ function loginPage({ next = '/', error = '' } = {}) {
     input { width: 100%; height: 38px; margin-bottom: 14px; padding: 0 12px; border: 1px solid #e4e4e7; border-radius: 8px;
       font: inherit; color: inherit; background: #fff; }
     input:focus { outline: none; border-color: #000; }
+    .password { position: relative; margin-bottom: 14px; }
+    .password input { margin: 0; padding-right: 44px; }
+    .password button { position: absolute; top: 50%; right: 6px; width: 30px; height: 30px; margin: 0; padding: 0;
+      display: grid; place-items: center; transform: translateY(-50%); border-radius: 6px; background: none; color: #71717a; }
+    .password button:hover { background: #f4f4f5; color: #000; }
+    .password svg { width: 16px; height: 16px; }
     .invalid input { border-color: #dc2626; }
     .error { margin: -9px 0 14px; color: #dc2626; font-size: 12px; } /* under the fields, like the app's own errors */
     button { width: 100%; height: 38px; margin-top: 6px; border: 0; border-radius: 8px; background: #000; color: #fff;
@@ -71,10 +80,25 @@ function loginPage({ next = '/', error = '' } = {}) {
     <label for="user">Username</label>
     <input id="user" name="user" autocomplete="username" required autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <div class="password">
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="button" id="togglePassword" aria-label="Show password" title="Show password">${EYE_ICON}</button>
+    </div>
     ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
     <button type="submit">Sign in</button>
   </form>
+  <script>
+    const toggle = document.getElementById('togglePassword');
+    const field = document.getElementById('password');
+    toggle.addEventListener('click', () => {
+      const show = field.type === 'password';
+      field.type = show ? 'text' : 'password';
+      toggle.innerHTML = show ? '${EYE_OFF_ICON}' : '${EYE_ICON}';
+      toggle.title = show ? 'Hide password' : 'Show password';
+      toggle.setAttribute('aria-label', toggle.title);
+      field.focus();
+    });
+  </script>
 </body>
 </html>`;
   return new Response(html, {
