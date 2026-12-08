@@ -507,11 +507,7 @@ const TEMPLATES = [
         type: 'links',
         max: 4,
         titleMax: 25,
-        default: [
-          { title: 'Useberry prototype link', url: '' },
-          { title: 'Figma link (Verified)', url: '' },
-          { title: 'Figma link (Unverified)', url: '' },
-        ],
+        default: [{ title: '', url: '' }], // more can be added, up to `max`
       },
       { key: 'image', label: 'Wireflow image', type: 'image', size: [1820, 926], hint: 'Slot size: 1820 × 926 px' },
     ],

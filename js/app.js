@@ -92,6 +92,13 @@ state.pages.forEach((page) => TEMPLATE_BY_ID[page.tpl].fields.forEach((f) => {
   if (f.type !== 'list' || !f.statuses) return;
   page.data[f.key] = page.data[f.key].map((item) => (typeof item === 'string' ? { text: item, status: '' } : item));
 }));
+// Wireflow once started with three preset link titles; ones left untouched (no URL) are removed.
+const OLD_LINK_TITLES = ['Useberry prototype link', 'Figma link (Verified)', 'Figma link (Unverified)'];
+state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
+  const links = page.data.links || [];
+  const kept = links.filter((link) => !(OLD_LINK_TITLES.includes(link.title) && !link.url.trim()));
+  if (kept.length !== links.length) page.data.links = kept.length ? kept : [{ title: '', url: '' }];
+});
 
 // Newly released base designs join the deck at their place in the base order.
 BASE_TEMPLATES.forEach((t, i) => {
@@ -967,7 +974,7 @@ function createLinksInput(field, links, onChange, parts) {
   el.innerHTML = links.map(() => `
     <div class="link-row">
       <div class="link-inputs">
-        <input class="link-title" placeholder="Link title" maxlength="${field.titleMax}">
+        <input class="link-title" placeholder="Enter the link title" maxlength="${field.titleMax}">
         <input class="link-url" placeholder="https://..." inputmode="url">
       </div>
       <button type="button" class="icon-btn" title="Remove link">${ICONS.trash}</button>
