@@ -1,0 +1,1371 @@
+/* Editor app: page list, form, live preview, zoom and PDF export. Depends on templates.js. */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const ICONS = {
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg>',
+  grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>',
+  panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
+};
+
+const TEMPLATE_BY_ID = Object.fromEntries(TEMPLATES.map((t) => [t.id, t]));
+const ZOOM = { min: 0.15, max: 1, initial: 0.4 };
+const STORAGE_KEY = 'birReports.v3';
+
+/* ---------- State ---------- */
+
+const uid = () => Math.random().toString(36).slice(2, 9);
+const newPage = (template) => ({
+  id: uid(),
+  tpl: template.id,
+  data: Object.fromEntries(template.fields.map((f) => [f.key, structuredClone(f.default ?? '')])),
+});
+
+// Protected pages cannot be added, duplicated or moved, and deleting one notifies the manager;
+// permanent ones (Cover, Thank You) cannot be deleted at all.
+// Pinned pages are optional (added and deleted freely, at most once) but always sit right after
+// the protected block, whenever they were added. Linked pages are generated from another page
+// (see `linkedTo` in templates.js). Tail pages (`fromEnd`) keep a fixed place counted from the end
+// of the deck. None of them can be dragged.
+const isProtected = (page) => !!TEMPLATE_BY_ID[page.tpl].protected;
+const isPermanent = (page) => !!TEMPLATE_BY_ID[page.tpl].permanent;
+const isPinned = (page) => !!TEMPLATE_BY_ID[page.tpl].pinned;
+const isLinked = (page) => !!TEMPLATE_BY_ID[page.tpl].linkedTo;
+const isTail = (page) => !!TEMPLATE_BY_ID[page.tpl].fromEnd;
+const isTopBlock = (page) => (isProtected(page) || isPinned(page)) && !isTail(page);
+const isFixed = (page) => isProtected(page) || isPinned(page) || isLinked(page);
+const BASE_TEMPLATES = TEMPLATES.filter((t) => t.base);
+// Closest to the end first, so each later one is counted including those already placed.
+const TAIL_TEMPLATES = TEMPLATES.filter((t) => t.fromEnd).sort((a, b) => a.fromEnd - b.fromEnd);
+
+const sourcePage = (page) => state.pages.find((p) => p.tpl === TEMPLATE_BY_ID[page.tpl].linkedTo);
+// A linked page shows its source page's data; every other page its own.
+const pageData = (page) => (isLinked(page) ? sourcePage(page).data : page.data);
+
+// Keeps the fixed order whatever was added or deleted: the protected pages in TEMPLATES order, then
+// pinned pages, then the optional pages as the user arranged them, then the tail pages at their
+// place from the end (never inside the top block). Linked pages come and go with their source page.
+function arrangePages() {
+  const rank = (page) => (isPinned(page) ? TEMPLATES.length : 0) + TEMPLATES.indexOf(TEMPLATE_BY_ID[page.tpl]);
+  const top = state.pages.filter(isTopBlock).sort((a, b) => rank(a) - rank(b));
+  const pages = [...top, ...state.pages.filter((p) => !isTopBlock(p) && !isTail(p))];
+
+  TAIL_TEMPLATES.forEach((t) => {
+    let page = state.pages.find((p) => p.tpl === t.id);
+    if (t.linkedTo) {
+      if (!pages.some((p) => p.tpl === t.linkedTo)) return;
+      page ??= newPage(t);
+    }
+    if (!page) return;
+    const index = Math.max(pages.length - (t.fromEnd - 1), pages.findLastIndex(isTopBlock) + 1);
+    pages.splice(index, 0, page);
+  });
+  state.pages = pages;
+}
+
+const state = {
+  reportName: '',
+  zoom: ZOOM.initial,
+  pages: [],
+  selected: null,
+  knownBase: [], // base designs already added once; a deleted one is not brought back
+  navCollapsed: false, // page list shrunk to page numbers
+};
+
+try {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
+  if (saved.knownProtected) { saved.knownBase = saved.knownProtected; delete saved.knownProtected; }
+  Object.assign(state, saved);
+} catch { /* first visit or storage unavailable */ }
+state.pages = state.pages.filter((p) => TEMPLATE_BY_ID[p.tpl]);
+// List items saved before their field had statuses were plain text.
+state.pages.forEach((page) => TEMPLATE_BY_ID[page.tpl].fields.forEach((f) => {
+  if (f.type !== 'list' || !f.statuses) return;
+  page.data[f.key] = page.data[f.key].map((item) => (typeof item === 'string' ? { text: item, status: '' } : item));
+}));
+
+// Newly released base designs join the deck at their place in the base order.
+BASE_TEMPLATES.forEach((t, i) => {
+  if (state.knownBase.includes(t.id)) return;
+  if (!state.pages.some((p) => p.tpl === t.id)) state.pages.splice(i, 0, newPage(t));
+  state.knownBase.push(t.id);
+});
+arrangePages();
+state.selected ??= state.pages[0]?.id;
+
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn('Autosave failed', e);
+      showToast('Not saved: the images are too large for browser storage');
+    }
+  }, 300);
+}
+
+const selectedPage = () => state.pages.find((p) => p.id === state.selected);
+const indexOf = (id) => state.pages.findIndex((p) => p.id === id);
+const coverTitle = () => (state.pages.find((p) => p.tpl === 'cover')?.data.title || '').replace(/\s+/g, ' ').trim();
+
+/* ---------- Rendering ---------- */
+
+// A page can render as several slides when its template splits overflowing content (e.g. hypotheses).
+const slidesOf = (template, data) => (template.split ? template.split(data) : [data]);
+
+function pageHtml(page) {
+  const t = TEMPLATE_BY_ID[page.tpl];
+  return slidesOf(t, pageData(page)).map((data) => `<div class="page" data-id="${page.id}">${t.render(data)}</div>`).join('');
+}
+
+function renderPreview() {
+  $('#preview').innerHTML = state.pages.map(pageHtml).join('');
+  $$('#preview .page').forEach((el) => el.classList.toggle('selected', el.dataset.id === state.selected));
+  fitText($('#preview'));
+}
+
+// Shrinks [data-fit] text 1px at a time from its designed size until it fits on one line.
+function fitText(root) {
+  $$('[data-fit]', root).forEach((el) => {
+    el.style.fontSize = '';
+    const min = Number(el.dataset.fitMin) || 0;
+    let size = parseFloat(getComputedStyle(el).fontSize);
+    while (el.scrollWidth > el.clientWidth && size > min) {
+      size -= 1;
+      el.style.fontSize = `${size}px`;
+    }
+  });
+}
+document.fonts.ready.then(() => render()); // text fitting and measuring need the real font
+
+function renderList() {
+  $('#pageList').innerHTML = state.pages.map((p, i) => {
+    const slideCount = slidesOf(TEMPLATE_BY_ID[p.tpl], pageData(p)).length;
+    return `
+    <div class="page-item${p.id === state.selected ? ' active' : ''}" data-id="${p.id}" draggable="${!isFixed(p)}" title="${TEMPLATE_BY_ID[p.tpl].name}">
+      <span class="num">${i + 1}</span>
+      <span class="name">${TEMPLATE_BY_ID[p.tpl].name}</span>
+      ${slideCount > 1 ? `<span class="slides" title="Content continues on extra slides">${slideCount} slides</span>` : ''}
+      ${pageShowsErrors(p) ? `<span class="warn" title="This page has empty or invalid fields">${ICONS.alert}</span>` : ''}
+      ${isProtected(p) ? `<span class="lock" title="${isPermanent(p) ? 'Fixed page: it cannot be moved or deleted' : 'Protected page'}">${ICONS.lock}</span>` : ''}
+      ${isLinked(p) ? `<span class="lock" title="Generated from the ${pageLabel(sourcePage(p))} page">${ICONS.lock}</span>` : ''}
+      ${isLinked(p) || isPermanent(p) ? '' : `<span class="tools">
+        ${isFixed(p) ? '' : `<button class="icon-btn" data-action="duplicate" title="Duplicate">${ICONS.copy}</button>`}
+        <button class="icon-btn" data-action="remove" title="Delete">${ICONS.trash}</button>
+      </span>`}
+    </div>`;
+  }).join('');
+}
+
+function renderEditor() {
+  const editor = $('#editor');
+  const page = selectedPage();
+  editor.innerHTML = '';
+  if (!page) return;
+
+  const t = TEMPLATE_BY_ID[page.tpl];
+  const update = (key, value, rerenderEditor = false) => {
+    page.data[key] = value;
+    renderPreview();
+    renderList();
+    save();
+    if (rerenderEditor) renderEditor();
+  };
+
+  editor.insertAdjacentHTML('beforeend', `<h2><span>${indexOf(page.id) + 1}</span>${t.name}</h2>`);
+  if (isLinked(page)) {
+    const source = sourcePage(page);
+    editor.insertAdjacentHTML('beforeend', `
+      <p class="notice">This page is generated from the <b>${pageLabel(source)}</b> page and has no inputs of its own.
+        ${t.linkedNote}</p>
+      <button type="button" class="btn secondary" id="openSource">Open ${pageLabel(source)}</button>`);
+    $('#openSource', editor).addEventListener('click', () => select(source.id));
+  } else if (!t.fields.length) {
+    editor.insertAdjacentHTML('beforeend', '<p class="notice">This page is fixed: its content cannot be changed.</p>');
+  }
+  t.fields.forEach((field) => editor.append(createField(field, page, update)));
+}
+
+function render() {
+  arrangePages();
+  if (!state.pages.some((p) => p.id === state.selected)) state.selected = state.pages[0]?.id;
+  renderList();
+  renderEditor();
+  renderPreview();
+  save();
+}
+
+function select(id, { scroll = true } = {}) {
+  if (state.selected && state.selected !== id) revealedPages.add(state.selected);
+  state.selected = id;
+  render();
+  if (scroll) $(`#preview .page[data-id="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* ---------- Form fields ---------- */
+
+const linkError = (field, link) => {
+  if (!link.title.trim()) return 'Link title cannot be empty';
+  if (link.title.length > field.titleMax) return `Link title can be at most ${field.titleMax} characters`;
+  if (!normalizeUrl(link.url)) return 'Enter a valid link, for example, https://figma.com/...';
+  return '';
+};
+
+// Every field is required unless switched off with its show/hide toggle, and must fit its limits.
+// A links field may be empty; each link it has must be complete.
+function fieldError(field, data) {
+  if (!isShown(data, field) || field.type === 'legend') return '';
+  const value = data[field.key];
+  if (field.type === 'links') {
+    if (value.length > field.max) return `At most ${field.max} links`;
+    return value.map((link) => linkError(field, link)).find(Boolean) || '';
+  }
+  if (field.type === 'richtext') {
+    if (richTextIsEmpty(value)) return 'This field is required';
+    if (richTextUsage(field, value) > 1) {
+      return field.paged ? `One ${field.countLabel[0]} is too long for a slide` : 'The text does not fit in the card';
+    }
+    return '';
+  }
+  if (field.type === 'rainbow') return sentence(value.map((sheet, i) => rainbowSheetError(field, sheet, i, value.length)).find(Boolean));
+  if (field.type === 'taskInfos') return sentence(value.map((info, i) => taskInfoError(field, info, i, value.length, data)).find(Boolean));
+  if (field.type === 'list') {
+    const label = field.itemLabel.toLowerCase();
+    const texts = value.map((item) => listItemText(field, item));
+    if (value.length < field.min) return `Add at least ${field.min} ${label}`;
+    if (texts.some(richTextIsEmpty)) return `Every ${label} must be filled in`;
+    const tooLong = texts.findIndex((text) => richTextUsage(field, text) > 1);
+    if (tooLong >= 0) return `${field.itemLabel} ${tooLong + 1} can be at most ${field.maxLines} lines on the slide`;
+    if (field.statuses && value.some((item) => !field.statuses[item.status])) return `Choose a ${field.statusName || 'color'} for every ${label}`;
+    return '';
+  }
+  if (!String(value ?? '').trim()) return 'This field is required';
+  if (field.max && String(value).length > field.max) return `At most ${field.max} characters`;
+  return '';
+}
+// Messages are built as "Sheet 2: fill in …" or just "fill in …"; start them with a capital either way.
+const sentence = (text = '') => text.charAt(0).toUpperCase() + text.slice(1);
+
+// Number of lines plain text takes on the slide, measured in its real box ({ className, width }).
+function plainTextLines(box, text) {
+  const html = (content) => `<p class="${box.className}" style="width:${box.width}px">${content}</p>`;
+  const lineHeight = measureHeight(html('X'));
+  return text ? Math.round(measureHeight(html(withBreaks(text))) / lineHeight) : 0;
+}
+
+// Description and details are required; the participant colors are optional, but once added
+// the number of participants and each participant's color must be chosen.
+function taskInfoError(field, info, index, count, data) {
+  const name = count > 1 ? `Task information ${index + 1}: ` : '';
+  if (!info.title.trim()) return `${name}fill in the task description`;
+  if (plainTextLines(field.titleBox(data), info.title) > field.titleMaxLines) {
+    return `${name}the task description can be at most ${field.titleMaxLines} lines`;
+  }
+  if (richTextIsEmpty(info.details)) return `${name}fill in the details`;
+  if (info.participants && !info.participants.length) return `${name}select the number of participants`;
+  if (info.participants?.some((s) => !TASK_RESULT_COLORS[s])) return `${name}choose a color for every participant`;
+  return '';
+}
+
+function rainbowSheetError(field, sheet, index, count) {
+  const name = count > 1 ? `Sheet ${index + 1}: ` : '';
+  if (!normalizeUrl(sheet.link)) return `${name}enter a valid Figma prototype link`;
+  if (!sheet.participants.length) return `${name}select the number of participants`;
+  if (sheet.participants.some((p) => !p.info.trim())) return `${name}fill in the information for every participant`;
+  if (!sheet.tasks.length) return `${name}add at least 1 task`;
+  if (sheet.tasks.some((t) => !t.text.trim())) return `${name}fill in every task`;
+  if (sheet.tasks.some((t) => t.results.some((r) => !RAINBOW_STATUSES[r]))) return `${name}choose a result color for every participant and task`;
+  return '';
+}
+
+const isPageInvalid = (page) => TEMPLATE_BY_ID[page.tpl].fields.some((f) => fieldError(f, page.data));
+
+// An input shows its error only after the user has clicked into it and left it empty or invalid,
+// or once they leave the page (switching pages, adding a page) or try to download the PDF.
+// Fields made of several inputs (links, lists, rainbow sheets) track each input on its own,
+// so a filled input is never marked because a sibling is empty. None of this blocks navigation.
+const COMPOSITE_TYPES = ['links', 'list', 'rainbow', 'taskInfos'];
+const touchedInputs = new Set();
+const revealedPages = new Set();
+let showAllErrors = false;
+const touchKey = (page, field, part = '') => `${page.id}:${field.key}${part ? `:${part}` : ''}`;
+const errorVisible = (page, field, part = '') => showAllErrors
+  || revealedPages.has(page.id)
+  || touchedInputs.has(touchKey(page, field, part));
+const pageShowsErrors = (page) => TEMPLATE_BY_ID[page.tpl].fields
+  .some((f) => errorVisible(page, f) && fieldError(f, page.data));
+
+// Red border on one input of a composite field while that input itself is empty or invalid,
+// once the user has left it (or errors were revealed for the whole page).
+function trackPart(parts, part, el, isBad) {
+  const update = () => el.classList.toggle('bad', isBad() && parts.shows(part));
+  el.addEventListener('focusout', (e) => {
+    if (el.contains(e.relatedTarget)) return;
+    parts.touch(part);
+    update();
+  });
+  el.addEventListener('input', update);
+  el.addEventListener('click', update);
+  update();
+}
+
+// Rich text is measured in an off-screen copy of its slide box: the limit is the box, not a character count.
+// Height of rich text when rendered in its slide box.
+function richTextHeight(field, html) {
+  const { className, width } = field.fit;
+  return measureHeight(`<div class="${className}" style="width:${width}px;height:auto">${html}</div>`);
+}
+
+// Share of the slide box the text fills. For a paged field only a single line has to fit on a slide,
+// since extra lines move to new slides.
+function richTextUsage(field, html) {
+  if (field.paged) return Math.max(0, ...richTextLines(html).map((line) => richTextHeight(field, `<p>${line}</p>`) / field.fit.height));
+  return richTextHeight(field, sanitizeRichText(html)) / field.fit.height;
+}
+
+// Message once the text has filled its box, i.e. there is no room left for another line.
+function richTextLimitNote(field, html) {
+  const { height, lineHeight } = field.fit;
+  if (!lineHeight || field.paged || richTextIsEmpty(html)) return '';
+  if (height - richTextHeight(field, sanitizeRichText(html)) >= lineHeight) return '';
+  return field.maxLines ? `Limit reached: ${field.maxLines} lines` : 'Limit reached: the card is full';
+}
+
+/* ---------- "Limit reached" notes under inputs ---------- */
+
+function createLimitNote() {
+  const note = document.createElement('div');
+  note.className = 'limit-note';
+  note.hidden = true;
+  return note;
+}
+
+const setLimitNote = (note, message) => {
+  note.textContent = message;
+  note.hidden = !message;
+};
+
+// Puts a note after `anchor` (default: the input) that appears once the input reaches its maxlength.
+function watchCharLimit(input, { label = 'Character', anchor = input } = {}) {
+  const note = createLimitNote();
+  anchor.after(note);
+  const update = () => setLimitNote(note, input.value.length >= input.maxLength
+    ? `${label} limit reached (${input.maxLength}/${input.maxLength})`
+    : '');
+  input.addEventListener('input', update);
+  update();
+}
+
+const counterText = (field, value) => {
+  if (field.paged) {
+    const count = richTextLines(value).length;
+    return `${count} ${field.countLabel[count === 1 ? 0 : 1]}`;
+  }
+  if (field.type === 'richtext') return `${Math.round(richTextUsage(field, value) * 100)}% of space used`;
+  return `${field.type === 'links' ? value.length : String(value ?? '').length}/${field.max}`;
+};
+
+function createField(field, page, update) {
+  const { data } = page;
+  const shown = isShown(data, field);
+  if ((field.addable || field.removable) && !shown) return createAddButton(field, page, update);
+  if (field.type === 'legend') return createLegendField(field, data, update);
+  const wrap = document.createElement('div');
+  wrap.className = `field${shown ? '' : ' off'}`;
+  wrap.innerHTML = `
+    <div class="field-head">
+      <label>${field.label}</label>
+      ${field.max || field.type === 'richtext' ? '<span class="count"></span>' : ''}
+      ${field.removable ? `<button type="button" class="icon-btn remove-field" title="Remove ${field.label.toLowerCase()}">${ICONS.trash}</button>` : ''}
+    </div>`;
+  $('.remove-field', wrap)?.addEventListener('click', () => update(`${field.key}Visible`, false, true));
+
+  const refresh = () => {
+    const error = fieldError(field, data);
+    wrap.classList.toggle('invalid', !!error && errorVisible(page, field));
+    $('.error-text', wrap).textContent = error;
+    const count = $('.count', wrap);
+    if (count) count.textContent = counterText(field, data[field.key]);
+  };
+
+  let input;
+  if (field.type === 'richtext') {
+    input = createRichTextInput(field, data[field.key], (value) => { update(field.key, value); refresh(); });
+  } else if (field.type === 'image') {
+    input = createImageInput(field, data[field.key], (value) => update(field.key, value, true));
+  } else if (COMPOSITE_TYPES.includes(field.type)) {
+    // Adding or removing an item rebuilds the form; typing only refreshes the error and counter.
+    const create = {
+      links: createLinksInput, list: createListInput, rainbow: createRainbowInput, taskInfos: createTaskInfosInput,
+    }[field.type];
+    const parts = {
+      shows: (part) => errorVisible(page, field, part),
+      touch: (part) => touchedInputs.add(touchKey(page, field, part)),
+      data,
+    };
+    input = create(field, data[field.key], (value, structural) => {
+      update(field.key, value, structural);
+      if (!structural) refresh();
+    }, parts);
+  } else {
+    input = createTextInput(field, data[field.key], (value) => { update(field.key, value); refresh(); });
+    input.disabled = !shown;
+  }
+
+  if (field.toggle || field.addable) {
+    const box = document.createElement('div');
+    box.className = 'input-toggle';
+    box.innerHTML = field.addable
+      ? `<button type="button" class="icon-btn" title="Remove ${field.label.toLowerCase()}">${ICONS.trash}</button>`
+      : `<button type="button" class="icon-btn" title="${shown ? 'Hide on the slide' : 'Show on the slide'}">${shown ? ICONS.eye : ICONS.eyeOff}</button>`;
+    box.prepend(input);
+    $('button', box).addEventListener('click', () => update(`${field.key}Visible`, !shown, true));
+    wrap.append(box);
+  } else {
+    wrap.append(input);
+  }
+  if (['text', 'textarea'].includes(field.type) && field.max && shown) watchCharLimit(input, { anchor: input.closest('.input-toggle') || input });
+  if (field.type === 'image' && data[field.key]) wrap.append(createImageTools(field.key, data, update));
+  wrap.insertAdjacentHTML('beforeend', '<div class="error-text"></div>');
+  if (field.hint) wrap.insertAdjacentHTML('beforeend', `<div class="hint">${field.hint}</div>`);
+  // Single-input fields are marked as a whole; composite fields mark their own inputs (see trackPart).
+  if (!COMPOSITE_TYPES.includes(field.type)) {
+    wrap.addEventListener('focusout', (e) => {
+      if (wrap.contains(e.relatedTarget)) return;
+      touchedInputs.add(touchKey(page, field));
+      refresh();
+      renderList();
+    });
+  }
+  refresh();
+  return wrap;
+}
+
+// The Success / Challenging / Fail legend: shown as a preview with a delete icon, or an "Add legend" button.
+function createLegendField(field, data, update) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  wrap.innerHTML = data[field.key]
+    ? `<div class="field-head"><label>${field.label}</label></div>
+       <div class="legend-preview">
+         ${Object.values(TASK_RESULT_COLORS).map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('')}
+         <button type="button" class="icon-btn" title="Remove legend">${ICONS.trash}</button>
+       </div>`
+    : '<button type="button" class="add-link">+ Add legend</button>';
+  $('button', wrap).addEventListener('click', () => update(field.key, !data[field.key], true));
+  return wrap;
+}
+
+// An optional field that is not on the slide yet: just an "Add …" button.
+function createAddButton(field, page, update) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  wrap.innerHTML = `<button type="button" class="add-link">+ ${field.addLabel}</button>`;
+  $('button', wrap).addEventListener('click', () => {
+    update(`${field.key}Visible`, true, true);
+    $(`#editor [data-key="${field.key}"]`)?.focus();
+  });
+  return wrap;
+}
+
+function createTextInput(field, value, onChange) {
+  const el = document.createElement(field.type === 'text' ? 'input' : 'textarea');
+  el.value = value ?? '';
+  el.dataset.key = field.key;
+  if (field.placeholder) el.placeholder = field.placeholder;
+  if (field.max) el.maxLength = field.max;
+  if (field.rows) el.style.minHeight = `${field.rows * 20 + 18}px`;
+  el.addEventListener('input', () => onChange(el.value));
+  return el;
+}
+
+// Small rich text editor: bold and (unless field.bullets is false) bullet lists.
+// An edit that would overflow the slide box is undone; a note shows once the box is full.
+function createRichTextInput(field, value, onChange) {
+  const wrap = document.createElement('div');
+  wrap.className = 'rt-wrap';
+  const el = document.createElement('div');
+  el.className = 'rt';
+  el.innerHTML = `
+    <div class="rt-toolbar">
+      <button type="button" data-cmd="bold" title="Bold (⌘B)"><b>B</b></button>
+      ${field.bullets === false ? '' : `<button type="button" data-cmd="insertUnorderedList" title="Bullet list">${ICONS.list}</button>`}
+    </div>
+    <div class="rt-editor rich" contenteditable="true"></div>`;
+  const note = createLimitNote();
+  wrap.append(el, note);
+  setLimitNote(note, richTextLimitNote(field, value));
+
+  const editor = $('.rt-editor', el);
+  editor.innerHTML = sanitizeRichText(value);
+  editor.dataset.placeholder = field.placeholder || '';
+  editor.classList.toggle('as-lines', !!field.paged);
+  const markEmpty = () => editor.classList.toggle('is-empty', richTextIsEmpty(editor.innerHTML));
+  markEmpty();
+  let lastFits = richTextUsage(field, value) <= 1;
+
+  const syncToolbar = () => $$('[data-cmd]', el).forEach((btn) => {
+    btn.classList.toggle('on', document.queryCommandState(btn.dataset.cmd));
+  });
+
+  $('.rt-toolbar', el).addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
+  $('.rt-toolbar', el).addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cmd]');
+    if (!btn) return;
+    editor.focus();
+    document.execCommand(btn.dataset.cmd);
+    syncToolbar();
+  });
+
+  editor.addEventListener('focus', () => {
+    document.execCommand('defaultParagraphSeparator', false, 'p');
+    // One-item-per-line inputs start with a paragraph so even the first line shows its bullet.
+    if (field.paged && !editor.firstElementChild) {
+      editor.innerHTML = `<p>${editor.innerHTML || '<br>'}</p>`;
+      getSelection().selectAllChildren(editor.firstElementChild);
+      getSelection().collapseToEnd();
+    }
+  });
+  editor.addEventListener('keyup', syncToolbar);
+  editor.addEventListener('mouseup', syncToolbar);
+  editor.addEventListener('paste', (e) => {
+    e.preventDefault();
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+  editor.addEventListener('input', () => {
+    const html = sanitizeRichText(editor.innerHTML);
+    const fits = richTextUsage(field, html) <= 1;
+    if (!fits && lastFits) {
+      document.execCommand('undo');
+      showToast(field.maxLines
+        ? `${field.label}: at most ${field.maxLines} lines on the slide`
+        : `${field.label}: the text does not fit on the slide`);
+      return;
+    }
+    lastFits = fits;
+    markEmpty();
+    setLimitNote(note, richTextLimitNote(field, html));
+    onChange(html);
+  });
+  return wrap;
+}
+
+/* ---------- Drag to reorder (lists, participants, tasks) ---------- */
+
+// Number badge with a grip icon; the grip only appears when there is something to reorder.
+const dragHandle = (label, canMove) => `
+  <span class="list-handle${canMove ? '' : ' fixed'}"${canMove ? ' title="Drag to reorder"' : ''}>
+    ${canMove ? ICONS.grip : ''}<span class="list-num">${label}</span>
+  </span>`;
+
+const moveItem = (array, from, to) => array.splice(to, 0, ...array.splice(from, 1));
+
+// Makes `rows` draggable by their .list-handle (so text inside them stays selectable) and calls
+// onMove(from, to) with the item's new index when it is dropped before or after another row.
+function enableDragReorder(rows, onMove) {
+  let from = null;
+  const clearMarkers = () => rows.forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+
+  rows.forEach((row, i) => {
+    row.classList.add('sortable-row');
+    $('.list-handle:not(.fixed)', row)?.addEventListener('mousedown', () => { row.draggable = true; });
+    row.addEventListener('dragstart', (e) => {
+      e.stopPropagation();
+      from = i;
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    row.addEventListener('dragend', () => {
+      row.draggable = false;
+      row.classList.remove('dragging');
+      from = null;
+      clearMarkers();
+    });
+    row.addEventListener('dragover', (e) => {
+      if (from === null || from === i) return;
+      e.preventDefault();
+      const rect = row.getBoundingClientRect();
+      clearMarkers();
+      row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
+    });
+    row.addEventListener('drop', (e) => {
+      if (from === null || from === i) return;
+      e.preventDefault();
+      onMove(from, i - (from < i ? 1 : 0) + (row.classList.contains('drop-after') ? 1 : 0));
+    });
+  });
+}
+
+// List items are HTML strings, or { text, status } objects when the field has `statuses`.
+const listItemText = (field, item) => (field.statuses ? item.text : item);
+const newListItem = (field) => (field.statuses ? { text: '', status: '' } : '');
+
+// Numbered list of rich text items (bold only), with add / remove, a minimum count and drag-to-reorder.
+// With `statuses`, every item also gets its color choice right under the text.
+function createListInput(field, items, onChange, parts) {
+  const el = document.createElement('div');
+  el.className = 'list-items';
+
+  const rows = items.map((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.innerHTML = dragHandle(i + 1, items.length > 1);
+    const body = document.createElement('div');
+    body.className = 'list-body';
+    const itemField = { ...field, label: `${field.itemLabel} ${i + 1}`, bullets: false };
+    const text = createRichTextInput(itemField, listItemText(field, item), (html) => {
+      if (field.statuses) item.text = html; else items[i] = html;
+      onChange(items);
+    });
+    body.append(text);
+    trackPart(parts, `text-${i}`, text, () => {
+      const html = listItemText(field, items[i]);
+      return richTextIsEmpty(html) || richTextUsage(field, html) > 1;
+    });
+    if (field.statuses) {
+      const picker = createStatusPicker(field.statuses, item);
+      body.append(picker);
+      trackPart(parts, `status-${i}`, picker, () => !field.statuses[item.status]);
+    }
+    row.append(body);
+    if (items.length > field.min) {
+      row.insertAdjacentHTML('beforeend', `<button type="button" class="icon-btn" title="Remove ${field.itemLabel.toLowerCase()}">${ICONS.trash}</button>`);
+      $('.icon-btn', row).addEventListener('click', () => onChange(items.filter((_, j) => j !== i), true));
+    }
+    el.append(row);
+    return row;
+  });
+  enableDragReorder(rows, (from, to) => { moveItem(items, from, to); onChange(items, true); });
+
+  el.insertAdjacentHTML('beforeend', `<button type="button" class="add-link">+ Add ${field.itemLabel.toLowerCase()}</button>`);
+  $('.add-link', el).addEventListener('click', () => {
+    onChange([...items, newListItem(field)], true);
+    $$('#editor .list-row .rt-editor').at(-1)?.focus();
+  });
+
+  // A color change updates the item in place (the form keeps its scroll position) and saves.
+  el.addEventListener('status-change', () => onChange(items));
+  return el;
+}
+
+// Three labelled color buttons; the chosen one is filled, the others are outlined.
+function createStatusPicker(statuses, item) {
+  const el = document.createElement('div');
+  el.className = 'status-picker';
+  el.innerHTML = Object.entries(statuses).map(([key, s]) => `
+    <button type="button" data-status="${key}" class="${item.status === key ? 'on' : ''}" style="--status:${s.color}" title="${s.label}">
+      <i></i>${s.short || s.label}
+    </button>`).join('');
+  el.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-status]');
+    if (!btn) return;
+    item.status = btn.dataset.status;
+    $$('[data-status]', el).forEach((b) => b.classList.toggle('on', b === btn));
+    el.dispatchEvent(new Event('status-change', { bubbles: true }));
+  });
+  return el;
+}
+
+// Rainbow sheets. Per sheet, in order: the prototype link, a dropdown for the number of participants,
+// then (once a number is chosen) Participant information, Tasks and Color selection.
+function createRainbowInput(field, sheets, onChange, parts) {
+  const el = document.createElement('div');
+  el.className = 'rb';
+  const structural = () => onChange(sheets, true);
+
+  sheets.forEach((sheet, s) => {
+    const count = sheet.participants.length;
+    const card = document.createElement('div');
+    card.className = 'rb-card';
+    card.innerHTML = `
+      ${sheets.length > 1 ? `
+        <div class="rb-card-head">
+          <b>Sheet ${s + 1}</b>
+          <button type="button" class="icon-btn" data-remove-sheet title="Remove sheet">${ICONS.trash}</button>
+        </div>` : ''}
+      <label class="rb-label">Figma prototype link</label>
+      <input class="rb-link" placeholder="https://figma.com/proto/..." inputmode="url">
+
+      <label class="rb-label">Number of participants</label>
+      <select class="rb-count">
+        <option value="" disabled ${count ? '' : 'selected'}>Select the number of participants</option>
+        ${Array.from({ length: field.maxParticipants }, (_, i) => `
+          <option value="${i + 1}" ${count === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}
+      </select>
+
+      ${count ? `
+        <div class="rb-section">Participant information</div>
+        <div class="rb-participants">
+          ${sheet.participants.map((_, p) => `
+            <div class="rb-participant">
+              ${dragHandle(`P${p + 1}`, count > 1)}
+              <div class="rb-input"><textarea rows="2" maxlength="${field.infoMax}" placeholder="Participant information"></textarea></div>
+              ${count > 1 ? `<button type="button" class="icon-btn" data-remove-participant="${p}" title="Remove participant">${ICONS.trash}</button>` : ''}
+            </div>`).join('')}
+        </div>
+
+        <div class="rb-section">Tasks</div>
+        <div class="rb-tasks">
+          ${sheet.tasks.map((_, t) => `
+            <div class="rb-task-top">
+              ${dragHandle(t + 1, sheet.tasks.length > 1)}
+              <div class="rb-input"><textarea rows="2" maxlength="${field.taskMax}" placeholder="Task description"></textarea></div>
+              ${sheet.tasks.length > 1 ? `<button type="button" class="icon-btn" data-remove-task="${t}" title="Remove task">${ICONS.trash}</button>` : ''}
+            </div>`).join('')}
+          <button type="button" class="add-link" data-add-task>+ Add task</button>
+        </div>
+
+        <div class="rb-section">Color selection</div>
+        <div class="rb-colors">
+          ${sheet.tasks.map((task, t) => `
+            <div class="rb-color-row">
+              <div class="rb-color-task"><span class="list-num">${t + 1}</span><span>${escapeHtml(task.text) || `Task ${t + 1}`}</span></div>
+              <div class="rb-results">
+                ${task.results.map((r, p) => `
+                  <button type="button" class="rb-chip" data-task="${t}" data-participant="${p}"
+                    style="${RAINBOW_STATUSES[r] ? `background:${RAINBOW_STATUSES[r].color}` : ''}"
+                    title="P${p + 1}: ${RAINBOW_STATUSES[r]?.label || 'choose a result'}">P${p + 1}</button>`).join('')}
+              </div>
+            </div>`).join('')}
+        </div>` : ''}`;
+
+    // Text inputs get their values via JS (no HTML escaping needed) and save without rebuilding the form.
+    const link = $('.rb-link', card);
+    link.value = sheet.link;
+    link.addEventListener('input', () => { sheet.link = link.value; onChange(sheets); });
+    link.addEventListener('change', () => {
+      const normalized = normalizeUrl(link.value);
+      if (normalized && normalized !== link.value) { link.value = sheet.link = normalized; onChange(sheets); }
+    });
+    $('.rb-count', card).addEventListener('change', (e) => {
+      const next = Number(e.target.value);
+      sheet.participants = Array.from({ length: next }, (_, i) => sheet.participants[i] || { info: '' });
+      sheet.tasks.forEach((task) => { task.results = Array.from({ length: next }, (_, i) => task.results[i] || ''); });
+      structural();
+    });
+    $$('.rb-participant textarea', card).forEach((input, p) => {
+      input.value = sheet.participants[p].info;
+      input.addEventListener('input', () => { sheet.participants[p].info = input.value; onChange(sheets); });
+      watchCharLimit(input);
+      trackPart(parts, `info-${s}-${p}`, input, () => !sheet.participants[p].info.trim());
+    });
+    $$('.rb-task-top textarea', card).forEach((input, t) => {
+      input.value = sheet.tasks[t].text;
+      input.addEventListener('input', () => {
+        sheet.tasks[t].text = input.value;
+        $$('.rb-color-task span:last-child', card)[t].textContent = input.value || `Task ${t + 1}`;
+        onChange(sheets);
+      });
+      watchCharLimit(input);
+      trackPart(parts, `task-${s}-${t}`, input, () => !sheet.tasks[t].text.trim());
+    });
+    trackPart(parts, `link-${s}`, link, () => !normalizeUrl(sheet.link));
+    trackPart(parts, `count-${s}`, $('.rb-count', card), () => !sheet.participants.length);
+    // Result chips are only marked once errors are revealed (page left or PDF attempted).
+    $$('.rb-chip', card).forEach((chip) => {
+      const result = sheet.tasks[chip.dataset.task].results[chip.dataset.participant];
+      chip.classList.toggle('bad', !RAINBOW_STATUSES[result] && parts.shows(`results-${s}`));
+    });
+
+    // Reordering a participant moves its column of results with it.
+    enableDragReorder($$('.rb-participant', card), (from, to) => {
+      moveItem(sheet.participants, from, to);
+      sheet.tasks.forEach((task) => moveItem(task.results, from, to));
+      structural();
+    });
+    enableDragReorder($$('.rb-task-top', card), (from, to) => { moveItem(sheet.tasks, from, to); structural(); });
+
+    card.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.removeParticipant !== undefined) {
+        const p = Number(btn.dataset.removeParticipant);
+        sheet.participants.splice(p, 1);
+        sheet.tasks.forEach((task) => task.results.splice(p, 1));
+        structural();
+      } else if (btn.dataset.removeTask !== undefined) {
+        sheet.tasks.splice(Number(btn.dataset.removeTask), 1);
+        structural();
+      } else if (btn.dataset.addTask !== undefined) {
+        sheet.tasks.push(newRainbowTask(count));
+        structural();
+      } else if (btn.dataset.removeSheet !== undefined) {
+        sheets.splice(s, 1);
+        structural();
+      } else if (btn.classList.contains('rb-chip')) {
+        openResultPicker(btn, (status) => {
+          sheet.tasks[btn.dataset.task].results[btn.dataset.participant] = status;
+          structural();
+        });
+      }
+    });
+    el.append(card);
+  });
+
+  el.insertAdjacentHTML('beforeend', '<button type="button" class="add-link" data-add-sheet>+ Add Rainbow Sheet</button>');
+  $('[data-add-sheet]', el).addEventListener('click', () => { sheets.push(newRainbowSheet()); structural(); });
+  return el;
+}
+
+// Task infos (Detailed Info): each has a description, rich-text details and optional participant
+// colors (added / removed with a button). Infos can be added, removed (minimum 1) and reordered.
+function createTaskInfosInput(field, infos, onChange, parts) {
+  const el = document.createElement('div');
+  el.className = 'ti-list';
+  const structural = () => onChange(infos, true);
+
+  const cards = infos.map((info, i) => {
+    const count = info.participants?.length || 0;
+    const card = document.createElement('div');
+    card.className = 'ti-card';
+    card.innerHTML = `
+      <div class="ti-head">
+        ${dragHandle(i + 1, infos.length > 1)}
+        <b>Task information ${i + 1}</b>
+        ${infos.length > 1 ? `<button type="button" class="icon-btn" data-remove-info title="Remove task information">${ICONS.trash}</button>` : ''}
+      </div>
+      <label class="rb-label">Task description</label>
+      <textarea class="ti-title" rows="2" placeholder="Task description"></textarea>
+      <label class="rb-label">Details</label>
+      <div class="ti-details"></div>
+      ${info.participants ? `
+        <div class="rb-label rb-count-row">
+          <span>Participants</span>
+          <button type="button" class="icon-btn" data-remove-participants title="Remove participants">${ICONS.trash}</button>
+        </div>
+        <select class="rb-count">
+          <option value="" disabled ${count ? '' : 'selected'}>Select the number of participants</option>
+          ${Array.from({ length: field.maxParticipants }, (_, n) => `
+            <option value="${n + 1}" ${count === n + 1 ? 'selected' : ''}>${n + 1}</option>`).join('')}
+        </select>
+        ${count ? `
+          <div class="rb-results">
+            ${info.participants.map((status, p) => `
+              <button type="button" class="rb-chip" data-participant="${p}"
+                style="${TASK_RESULT_COLORS[status] ? `background:${TASK_RESULT_COLORS[status].color};color:#fff` : ''}"
+                title="P${p + 1}: ${TASK_RESULT_COLORS[status]?.label || 'choose a result'}">P${p + 1}</button>`).join('')}
+          </div>` : ''}`
+      : '<button type="button" class="add-link" data-add-participants>+ Add participants</button>'}`;
+
+    // Description: plain text, at most 2 lines on the slide (typing past that is undone).
+    const title = $('.ti-title', card);
+    const titleNote = createLimitNote();
+    title.after(titleNote);
+    const titleLines = () => plainTextLines(field.titleBox(parts.data), info.title);
+    const updateTitleNote = () => setLimitNote(titleNote,
+      titleLines() >= field.titleMaxLines ? `Limit reached: ${field.titleMaxLines} lines` : '');
+    title.value = info.title;
+    title.addEventListener('input', () => {
+      const previous = info.title;
+      info.title = title.value;
+      if (titleLines() > field.titleMaxLines && plainTextLines(field.titleBox(parts.data), previous) <= field.titleMaxLines) {
+        info.title = previous;
+        title.value = previous;
+        showToast(`Task information ${i + 1}: the description can be at most ${field.titleMaxLines} lines`);
+      }
+      updateTitleNote();
+      onChange(infos);
+    });
+    updateTitleNote();
+    trackPart(parts, `title-${i}`, title, () => !info.title.trim() || titleLines() > field.titleMaxLines);
+
+    const details = createRichTextInput({ ...field, label: `Task information ${i + 1} details`, placeholder: 'Details' }, info.details, (html) => {
+      info.details = html;
+      onChange(infos);
+    });
+    $('.ti-details', card).append(details);
+    trackPart(parts, `details-${i}`, details, () => richTextIsEmpty(info.details));
+
+    const select = $('.rb-count', card);
+    if (select) {
+      select.addEventListener('change', () => {
+        const next = Number(select.value);
+        info.participants = Array.from({ length: next }, (_, p) => info.participants[p] || '');
+        structural();
+      });
+      trackPart(parts, `count-${i}`, select, () => !info.participants.length);
+    }
+    // Participant colors are only marked once errors are revealed (page left or PDF attempted).
+    $$('.rb-chip', card).forEach((chip) => {
+      chip.classList.toggle('bad', !TASK_RESULT_COLORS[info.participants[chip.dataset.participant]] && parts.shows(`colors-${i}`));
+    });
+
+    card.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.removeInfo !== undefined) {
+        infos.splice(i, 1);
+        structural();
+      } else if (btn.dataset.addParticipants !== undefined) {
+        info.participants = [];
+        structural();
+      } else if (btn.dataset.removeParticipants !== undefined) {
+        info.participants = null;
+        structural();
+      } else if (btn.classList.contains('rb-chip')) {
+        openResultPicker(btn, (status) => {
+          info.participants[btn.dataset.participant] = status;
+          structural();
+        }, TASK_RESULT_COLORS);
+      }
+    });
+    el.append(card);
+    return card;
+  });
+  enableDragReorder(cards, (from, to) => { moveItem(infos, from, to); structural(); });
+
+  el.insertAdjacentHTML('beforeend', '<button type="button" class="add-link" data-add-info>+ Add task information</button>');
+  $('[data-add-info]', el).addEventListener('click', () => {
+    infos.push(newTaskInfo());
+    structural();
+    $$('#editor .ti-title').at(-1)?.focus();
+  });
+  return el;
+}
+
+// Small menu of the three result colors, opened under a participant chip.
+function openResultPicker(anchor, onPick, statuses = RAINBOW_STATUSES) {
+  $('.rb-picker')?.remove();
+  const menu = document.createElement('div');
+  menu.className = 'rb-picker';
+  menu.innerHTML = Object.entries(statuses).map(([key, s]) => `
+    <button type="button" data-status="${key}"><span style="background:${s.color}"></span>${s.label}</button>`).join('');
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left = `${rect.left}px`;
+  menu.style.top = `${rect.bottom + 4}px`;
+  document.body.append(menu);
+
+  const close = (e) => {
+    if (menu.contains(e.target)) return;
+    menu.remove();
+    document.removeEventListener('mousedown', close);
+  };
+  setTimeout(() => document.addEventListener('mousedown', close));
+  menu.addEventListener('click', (e) => {
+    const option = e.target.closest('[data-status]');
+    if (!option) return;
+    menu.remove();
+    document.removeEventListener('mousedown', close);
+    onPick(option.dataset.status);
+  });
+}
+
+function createLinksInput(field, links, onChange, parts) {
+  const el = document.createElement('div');
+  el.className = 'links';
+  el.innerHTML = links.map(() => `
+    <div class="link-row">
+      <div class="link-inputs">
+        <input class="link-title" placeholder="Link title" maxlength="${field.titleMax}">
+        <input class="link-url" placeholder="https://..." inputmode="url">
+      </div>
+      <button type="button" class="icon-btn" title="Remove link">${ICONS.trash}</button>
+    </div>`).join('')
+    + (links.length < field.max
+      ? '<button type="button" class="add-link">+ Add link</button>'
+      : `<div class="limit-note">Limit reached: ${field.max} links</div>`);
+
+  $$('.link-row', el).forEach((row, i) => {
+    const link = links[i];
+    const [title, url] = $$('input', row);
+    title.value = link.title;
+    url.value = link.url;
+
+    title.addEventListener('input', () => { link.title = title.value; onChange(links); });
+    url.addEventListener('input', () => { link.url = url.value; onChange(links); });
+    url.addEventListener('change', () => {
+      const normalized = normalizeUrl(url.value);
+      if (normalized && normalized !== url.value) { url.value = link.url = normalized; onChange(links); }
+    });
+    $('button', row).addEventListener('click', () => onChange(links.filter((_, j) => j !== i), true));
+    watchCharLimit(title, { label: 'Link title', anchor: row });
+    trackPart(parts, `title-${i}`, title, () => !link.title.trim());
+    trackPart(parts, `url-${i}`, url, () => !normalizeUrl(link.url));
+  });
+
+  $('.add-link', el)?.addEventListener('click', () => {
+    onChange([...links, { title: '', url: '' }], true);
+    $$('#editor .link-title').at(-1)?.focus();
+  });
+  return el;
+}
+
+const readAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = reject;
+  reader.readAsDataURL(file);
+});
+
+const loadImage = (src) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => resolve(img);
+  img.onerror = reject;
+  img.src = src;
+});
+
+// Keeps uploads small enough for browser storage: at most 2× the slot size,
+// re-encoded as JPEG only when the PNG is still too large.
+async function prepareImage(file, size) {
+  const original = await readAsDataUrl(file);
+  if (!size) return original;
+
+  const img = await loadImage(original);
+  const scale = Math.min(1, (size[0] * 2) / img.naturalWidth, (size[1] * 2) / img.naturalHeight);
+  const MAX_CHARS = 2.5e6;
+  if (scale === 1 && original.length < MAX_CHARS) return original;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const png = canvas.toDataURL('image/png');
+  if (png.length < MAX_CHARS) return png;
+
+  ctx.globalCompositeOperation = 'destination-over'; // JPEG has no transparency: put white behind
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+// Fit mode for an uploaded image; the picture always stays centered in its slot.
+function createImageTools(key, data, update) {
+  const fit = data[`${key}Fit`] || 'contain';
+  const el = document.createElement('div');
+  el.className = 'img-tools segmented';
+  el.innerHTML = Object.entries(IMAGE_FITS).map(([value, label]) => `
+    <button type="button" data-fit="${value}" class="${value === fit ? 'on' : ''}">${label}</button>`).join('');
+
+  el.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (btn) update(`${key}Fit`, btn.dataset.fit, true);
+  });
+  return el;
+}
+
+function createImageInput(field, value, onChange) {
+  const el = document.createElement('label');
+  el.className = 'upload';
+  el.innerHTML = `
+    <span class="thumb"${value ? ` style="background-image:url('${value}')"` : ''}>${value ? '' : ICONS.image}</span>
+    <span class="txt">${value ? '<b>Replace</b>' : '<b>Upload image</b> or drop it here'}</span>
+    ${value ? `<button type="button" class="icon-btn" title="Remove image">${ICONS.trash}</button>` : ''}
+    <input type="file" accept="image/*">`;
+
+  const readFile = async (file) => {
+    if (!file?.type.startsWith('image/')) return;
+    try {
+      onChange(await prepareImage(file, field.size));
+    } catch (e) {
+      console.error(e);
+      showToast('Could not read the image');
+    }
+  };
+
+  $('input', el).addEventListener('change', (e) => readFile(e.target.files[0]));
+  $('button', el)?.addEventListener('click', (e) => { e.preventDefault(); onChange(''); });
+  el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); readFile(e.dataTransfer.files[0]); });
+  return el;
+}
+
+/* ---------- Page list: collapse to page numbers ---------- */
+
+function renderNav() {
+  $('.app').classList.toggle('nav-collapsed', state.navCollapsed);
+  const btn = $('#btnNav');
+  btn.innerHTML = ICONS.panel;
+  btn.title = state.navCollapsed ? 'Expand the page list' : 'Collapse the page list';
+}
+
+$('#btnNav').addEventListener('click', () => {
+  state.navCollapsed = !state.navCollapsed;
+  renderNav();
+  save();
+});
+renderNav();
+
+/* ---------- Page list: select, duplicate, remove, drag to reorder ---------- */
+
+const pageList = $('#pageList');
+
+pageList.addEventListener('click', (e) => {
+  const item = e.target.closest('.page-item');
+  if (!item) return;
+  const i = indexOf(item.dataset.id);
+  const action = e.target.closest('[data-action]')?.dataset.action;
+
+  if (action === 'duplicate') {
+    const copy = { ...structuredClone(state.pages[i]), id: uid() };
+    state.pages.splice(insertIndexAfter(i), 0, copy);
+    select(copy.id);
+  } else if (action === 'remove') {
+    requestDelete(item.dataset.id);
+  } else {
+    select(item.dataset.id);
+  }
+});
+
+let draggedId = null;
+const clearDropMarkers = () => $$('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+
+pageList.addEventListener('dragstart', (e) => {
+  const item = e.target.closest('.page-item');
+  draggedId = item.dataset.id;
+  item.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+
+pageList.addEventListener('dragend', () => {
+  draggedId = null;
+  $$('.dragging').forEach((el) => el.classList.remove('dragging'));
+  clearDropMarkers();
+});
+
+// Page order after dropping the dragged page before/after `targetId`, or null when that would
+// shift a protected or pinned page: those never change position.
+function reorderedPages(targetId, after) {
+  const next = [...state.pages];
+  const [moved] = next.splice(indexOf(draggedId), 1);
+  next.splice(next.findIndex((p) => p.id === targetId) + (after ? 1 : 0), 0, moved);
+  return next.every((p, i) => !isFixed(p) || state.pages[i] === p) ? next : null;
+}
+
+pageList.addEventListener('dragover', (e) => {
+  const item = e.target.closest('.page-item');
+  if (!draggedId || !item || item.dataset.id === draggedId) return;
+  const rect = item.getBoundingClientRect();
+  const after = e.clientY >= rect.top + rect.height / 2;
+  clearDropMarkers();
+  if (!reorderedPages(item.dataset.id, after)) return; // no drop marker, drop not allowed
+  e.preventDefault();
+  item.classList.add(after ? 'drop-after' : 'drop-before');
+});
+
+pageList.addEventListener('drop', (e) => {
+  const item = e.target.closest('.page-item');
+  if (!draggedId || !item || item.dataset.id === draggedId) return;
+  e.preventDefault();
+  const next = reorderedPages(item.dataset.id, item.classList.contains('drop-after'));
+  if (!next) return;
+  const movedId = draggedId;
+  state.pages = next;
+  select(movedId);
+});
+
+/* ---------- Preview: click to select, Ctrl/⌘ + wheel or pinch to zoom ---------- */
+
+const preview = $('#preview');
+
+preview.addEventListener('click', (e) => {
+  if (e.target.closest('a')) e.preventDefault(); // links open from the PDF, not while editing
+  const page = e.target.closest('.page');
+  if (page) select(page.dataset.id, { scroll: false });
+});
+
+let toastTimer;
+function showToast(text, duration = 2500) {
+  const toast = $('#toast');
+  toast.textContent = text;
+  toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
+}
+
+function setZoom(next, clientX, clientY) {
+  const prev = state.zoom;
+  const zoom = Math.min(ZOOM.max, Math.max(ZOOM.min, next));
+  if (zoom === prev) return;
+
+  // Keep the point under the cursor fixed while zooming.
+  const rect = preview.getBoundingClientRect();
+  const x = (clientX ?? rect.left + rect.width / 2) - rect.left;
+  const y = (clientY ?? rect.top + rect.height / 2) - rect.top;
+  const anchorX = preview.scrollLeft + x;
+  const anchorY = preview.scrollTop + y;
+
+  state.zoom = zoom;
+  document.documentElement.style.setProperty('--zoom', zoom);
+  preview.scrollLeft = (anchorX * zoom) / prev - x;
+  preview.scrollTop = (anchorY * zoom) / prev - y;
+
+  showToast(`${Math.round(zoom * 100)}%`, 900);
+  save();
+}
+
+preview.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  setZoom(state.zoom * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+}, { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  const actions = { '=': state.zoom * 1.15, '+': state.zoom * 1.15, '-': state.zoom / 1.15, '0': ZOOM.initial };
+  if (!(e.key in actions)) return;
+  e.preventDefault();
+  setZoom(actions[e.key]);
+});
+
+/* ---------- Modals ---------- */
+
+const openModal = (id) => $(id).classList.add('open');
+const closeModals = () => $$('.modal-bg.open').forEach((m) => m.classList.remove('open'));
+
+$$('.close-x').forEach((b) => { b.innerHTML = ICONS.close; });
+$$('.modal-bg').forEach((bg) => bg.addEventListener('click', (e) => {
+  if (e.target === bg || e.target.closest('.close-x, .close-x-btn')) closeModals();
+}));
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModals(); });
+
+/* Add page */
+// Protected designs come with the deck; a pinned design can be added again only after it was deleted.
+// Optional designs can be added any number of times. Protected and pinned ones exist at most once,
+// so they are offered only while missing (a deleted protected page can be added back).
+// Permanent and linked pages are never added by hand.
+const addableTemplates = () => TEMPLATES.filter((t) => !t.permanent && !t.linkedTo
+  && !((t.protected || t.pinned) && state.pages.some((p) => p.tpl === t.id)));
+
+$('#btnAdd').addEventListener('click', () => {
+  if (state.selected) revealedPages.add(state.selected);
+  render();
+  $('#tplGrid').innerHTML = addableTemplates().map((t) => `
+    <button class="tpl-card" data-tpl="${t.id}">
+      <div class="tpl-thumb"><div class="page">${t.render(slidesOf(t, newPage(t).data)[0])}</div></div>
+      <b>${t.name}</b>
+    </button>`).join('') || '<p class="modal-text">No page designs available to add yet.</p>';
+  openModal('#pickerModal');
+});
+
+$('#tplGrid').addEventListener('click', (e) => {
+  const card = e.target.closest('.tpl-card');
+  if (!card) return;
+  const page = newPage(TEMPLATE_BY_ID[card.dataset.tpl]);
+  const i = indexOf(state.selected);
+  state.pages.splice(i < 0 ? state.pages.length : insertIndexAfter(i), 0, page);
+  closeModals();
+  select(page.id);
+});
+
+/* ---------- Protected pages: deleting one notifies the manager ---------- */
+
+const pageLabel = (page) => TEMPLATE_BY_ID[page.tpl].name;
+
+// New pages are never inserted inside the protected and pinned block at the top.
+function insertIndexAfter(i) {
+  return Math.max(i + 1, state.pages.findLastIndex(isTopBlock) + 1);
+}
+
+let pendingAction = null;
+
+// notify: { pageName } when a protected page is deleted (the manager is told), otherwise null.
+function confirmAction({ title, text, submitLabel, notify, apply }) {
+  pendingAction = { notify, apply };
+  $('#confirmTitle').textContent = title;
+  $('#confirmText').innerHTML = text;
+  $('#confirmSubmit').textContent = submitLabel;
+  $('#lockedFields').hidden = !notify;
+  $('#userName').required = !!notify;
+  $('#userName').value = '';
+  $('#confirmError').hidden = true;
+
+  openModal('#confirmModal');
+  (notify ? $('#userName') : $('#confirmSubmit')).focus();
+}
+
+$('#confirmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const { notify, apply } = pendingAction;
+
+  if (notify) {
+    const submit = $('#confirmSubmit');
+    submit.disabled = true;
+    try {
+      await notifyManager({ userName: $('#userName').value.trim(), ...notify });
+    } catch (err) {
+      console.error(err);
+      $('#confirmError').textContent = err.needsActivation
+        ? 'Notifications are not active yet: an activation link was sent to the manager\'s email. Try again once it is confirmed.'
+        : 'The notification could not be sent, so nothing was changed. Please try again.';
+      $('#confirmError').hidden = false;
+      return;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  apply();
+  pendingAction = null;
+  closeModals();
+  render();
+});
+
+function requestDelete(id) {
+  const i = indexOf(id);
+  const page = state.pages[i];
+  if (isPermanent(page) || isLinked(page)) return;
+  const linked = state.pages.filter((p) => TEMPLATE_BY_ID[p.tpl].linkedTo === page.tpl);
+  confirmAction({
+    title: 'Delete page',
+    text: `<b>${i + 1}. ${escapeHtml(pageLabel(page))}</b> will be deleted${linked.map((p) => `, together with <b>${escapeHtml(pageLabel(p))}</b>`).join('')}. This cannot be undone.`,
+    submitLabel: 'Delete',
+    notify: isProtected(page) ? { pageName: pageLabel(page) } : null,
+    apply: () => {
+      state.pages.splice(indexOf(id), 1);
+      if (state.selected === id) state.selected = state.pages[Math.max(0, i - 1)]?.id;
+    },
+  });
+}
+
+
+/* PDF export */
+$('#btnPdf').addEventListener('click', () => {
+  const incomplete = state.pages.filter(isPageInvalid);
+  if (incomplete.length) {
+    showAllErrors = true;
+    render();
+    const pages = incomplete.length === 1 ? '1 page has' : `${incomplete.length} pages have`;
+    showToast(`${pages} empty or invalid fields. Complete the pages marked with “!”.`, 4000);
+    return;
+  }
+
+  const input = $('#reportName');
+  input.value = state.reportName || coverTitle();
+  openModal('#pdfModal');
+  input.select();
+});
+
+$('#pdfForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  state.reportName = $('#reportName').value.trim();
+  renderPreview();
+  save();
+  closeModals();
+
+  const appTitle = document.title;
+  document.title = state.reportName; // becomes the PDF file name
+  requestAnimationFrame(() => {
+    window.print();
+    document.title = appTitle;
+  });
+});
+
+/* ---------- Init ---------- */
+
+document.documentElement.style.setProperty('--zoom', state.zoom);
+render();

@@ -1,0 +1,743 @@
+/*
+ * Presentation slide designs (1920×1080, built from the Birbank Figma file).
+ * To add a design, append an object to TEMPLATES:
+ *   id         unique key
+ *   name       label shown in the editor
+ *   base       part of the default deck, added once in TEMPLATES order
+ *   protected  can't be added, duplicated or moved; deleting it notifies the manager
+ *   permanent  protected page that can't be deleted at all
+ *   pinned     optional, at most once, can't be moved: always placed right after the protected pages
+ *   linkedTo   id of the page this one is generated from: it exists exactly while that page does, shows that
+ *              page's data, has no fields and can't be added, moved, duplicated or deleted by hand
+ *   fromEnd    position counted from the end of the deck (3 = third from last); such a page can't be moved
+ *   linkedNote linked pages: what to do on the source page, shown in the editor
+ *   split      optional (data) => [data, ...]: spreads content that doesn't fit over several identical slides
+ *   fields     form inputs, all required: { key, label, type: text | textarea | image | links | richtext | list, default?, max?, toggle?, hint? }
+ *              list     numbered rich text items: { min, itemLabel, fit, maxLines? } (fit = space for one item);
+ *                       with `statuses` each item is { text, status } and gets a color choice under it
+ *                       (`statusName` names that choice in error messages, default "color")
+ *              paged    richtext: one item per line, overflow goes to extra slides; fit = space per slide,
+ *                       countLabel = [singular, plural] for the counter; bullets: false hides the list button
+ *              fit      richtext: { className, width, height, lineHeight? } of the slide box the text must fit in;
+ *                       with lineHeight a "limit reached" note shows once no further line fits
+ *              placeholder  grey hint shown in an empty input
+ *              max      text: character limit, sized so the text fits its slot; links: maximum number of links
+ *              titleMax links: character limit of a link title
+ *              toggle   show/hide switch; a hidden field is optional and left out of the slide
+ *              addable  starts absent: an "Add" button adds it (then it is required), a delete icon removes it
+ *              removable starts present (required) but can be removed with a delete icon and added back (`addLabel`)
+ *              legend   (type) true/false: the Success / Challenging / Fail legend, removed and added back with buttons
+ *              size     image: [width, height] of the slot in px; uploads are downscaled to 2× this
+ *   render     (data, ctx) => HTML; ctx = { pageNo, total }
+ *              Mark single-line text with `data-fit data-fit-min="<px>"` to shrink its font until it fits.
+ */
+
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const withBreaks = (s) => escapeHtml(s).replace(/\n/g, '<br>');
+
+// Show/hide state of a toggleable or addable field is stored as `<key>Visible` in the page data.
+// Toggleable fields start shown; addable fields start absent.
+const isShown = (data, field) => (field.addable
+  ? data[`${field.key}Visible`] === true
+  : data[`${field.key}Visible`] !== false);
+
+// The two faint diamond shapes behind every content slide.
+const bgShapes = () => `
+  <img class="bg-shape bg-shape-1" src="assets/shapes/bg-shape-1.svg" alt="">
+  <img class="bg-shape bg-shape-2" src="assets/shapes/bg-shape-2.svg" alt="">`;
+
+// Rich text keeps only paragraphs, line breaks, bold and bullet lists; everything else is unwrapped.
+const RICH_TAGS = { P: 'p', DIV: 'p', BR: 'br', B: 'b', STRONG: 'b', UL: 'ul', LI: 'li' };
+
+function sanitizeRichText(html) {
+  const source = document.createElement('template');
+  source.innerHTML = String(html ?? '');
+  const clean = (node) => [...node.childNodes].map((child) => {
+    if (child.nodeType === Node.TEXT_NODE) return escapeHtml(child.textContent);
+    if (child.nodeType !== Node.ELEMENT_NODE || ['SCRIPT', 'STYLE'].includes(child.tagName)) return '';
+    const tag = RICH_TAGS[child.tagName];
+    if (child.tagName === 'SPAN' && /bold|[6-9]00/.test(child.style.fontWeight)) return `<b>${clean(child)}</b>`;
+    if (!tag) return clean(child);
+    return tag === 'br' ? '<br>' : `<${tag}>${clean(child)}</${tag}>`;
+  }).join('');
+  return clean(source.content);
+}
+
+// Off-screen slide used to measure how tall some content renders; returns the first element's height.
+let measureRoot;
+function measureHeight(html) {
+  if (!measureRoot) {
+    measureRoot = document.createElement('div');
+    measureRoot.className = 'page measure';
+    document.body.append(measureRoot);
+  }
+  measureRoot.innerHTML = html;
+  return measureRoot.firstElementChild.scrollHeight;
+}
+
+const richTextIsEmpty = (html) => {
+  const el = document.createElement('div');
+  el.innerHTML = sanitizeRichText(html);
+  return !el.textContent.trim();
+};
+
+// Each non-empty line of rich text as HTML (used for "one item per line" inputs):
+// paragraphs and list items are lines, and so are runs of loose text separated by <br>.
+function richTextLines(html) {
+  const el = document.createElement('div');
+  el.innerHTML = sanitizeRichText(html);
+  const lines = [];
+  let current = '';
+  const flush = () => {
+    if (!richTextIsEmpty(current)) lines.push(current);
+    current = '';
+  };
+  el.childNodes.forEach((node) => {
+    if (node.nodeName === 'P') { flush(); current = node.innerHTML; flush(); }
+    else if (node.nodeName === 'UL') { flush(); node.querySelectorAll('li').forEach((li) => { current = li.innerHTML; flush(); }); }
+    else if (node.nodeName === 'BR') flush();
+    else current += node.nodeType === Node.TEXT_NODE ? escapeHtml(node.textContent) : node.outerHTML;
+  });
+  flush();
+  return lines;
+}
+
+// Groups items (by index) into slides: items keep their order, each slide holds as many as fit
+// in `area` px with `gap` px between them. An item taller than the area gets a slide of its own.
+function paginate(heights, area, gap) {
+  const slides = [[]];
+  let used = 0;
+  heights.forEach((height, i) => {
+    const needed = slides.at(-1).length ? gap + height : height;
+    if (used + needed > area && slides.at(-1).length) {
+      slides.push([]);
+      used = height;
+    } else {
+      used += needed;
+    }
+    slides.at(-1).push(i);
+  });
+  return slides;
+}
+
+// Image fields also store how the picture fills its slot as `<key>Fit`.
+const IMAGE_FITS = {
+  contain: 'Fit',
+  cover: 'Fill',
+  fill: 'Stretch',
+};
+
+function imageAttrs(data, key) {
+  const fit = IMAGE_FITS[data[`${key}Fit`]] ? data[`${key}Fit`] : 'contain';
+  return `class="slot-img" src="${data[key]}" style="object-fit:${fit}"`;
+}
+
+// Returns an absolute http(s) URL (adding https:// when the scheme is missing), or '' if invalid.
+function normalizeUrl(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`);
+    return ['http:', 'https:'].includes(url.protocol) && url.hostname.includes('.') ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+const COVER_META = [
+  { key: 'researcher', label: 'Researcher', placeholder: 'Full name', max: 26 },
+  { key: 'designer', label: 'Designer', placeholder: 'Full name', max: 26 },
+  { key: 'intern', label: 'Intern', placeholder: 'Full name', max: 26, toggle: true },
+  { key: 'tribe', label: 'Tribe', placeholder: 'Tribe name', max: 26 },
+  { key: 'squad', label: 'Squad', placeholder: 'Squad name', max: 26 },
+  { key: 'date', label: 'Date', placeholder: 'DD.MM.YYYY', max: 10 },
+  { key: 'quarter', label: 'Quarter', placeholder: 'Quarter', max: 12 },
+];
+
+// Optional location label at the top right of the headline (icon + name).
+const BRANCH_FIELD = {
+  key: 'branch',
+  label: 'Branch',
+  type: 'text',
+  addable: true,
+  addLabel: 'Add branch',
+  placeholder: 'Branch name',
+  max: 40,
+};
+
+const METHODOLOGY_CARDS = [
+  { key: 'goals', title: 'Research Goals', placeholder: 'Write the goals of the research…' },
+  { key: 'method', title: 'Research Method', placeholder: 'Describe the research method…' },
+  { key: 'segmentation', title: 'Segmentation', placeholder: 'List the user segments…' },
+  { key: 'sampleSize', title: 'Sample Size', placeholder: 'Write the number of participants…' },
+];
+
+const HYP_AREA_HEIGHT = 866; // 1080 − 164 top − 50 bottom margin
+const HYP_GAP = 35;
+const HYP_TEXT_WIDTH = 1731; // 1820 − 65 number badge − 24 gap
+const HYP_MAX_LINES = 2;
+const HYP_LINE_HEIGHT = 28 * 1.45; // .hyp-text font size × line height
+
+// Result chosen under each hypothesis; it colors the number on the Hypotheses Results slide.
+// Keys match the Task Results ones so both slides share the legend icons.
+const HYPOTHESIS_RESULTS = {
+  success: { label: 'Approved', color: '#1EB649' },
+  challenging: { label: 'Not enough data', short: 'Not enough', color: '#EAD324' }, // short: editor button
+  fail: { label: 'Rejected', color: '#EC3342' },
+};
+
+// `color` fills the number badge (Hypotheses Results); without it the badge keeps its dark default.
+const hypothesisItem = (n, item, color) => `
+  <div class="hyp-item">
+    <div class="hyp-num"${color ? ` style="background:${color}"` : ''}>${n}</div>
+    <div class="rich hyp-text">${sanitizeRichText(item.text)}</div>
+  </div>`;
+
+// Hypotheses that don't fit continue on an identical slide; each slide gets [number, hypothesis] pairs.
+function paginateHypotheses(hypotheses) {
+  const heights = hypotheses.map((item, i) => measureHeight(
+    `<div class="hyp-list" style="height:auto">${hypothesisItem(i + 1, item)}</div>`,
+  ));
+  return paginate(heights, HYP_AREA_HEIGHT, HYP_GAP)
+    .map((indexes) => ({ items: indexes.map((i) => [i + 1, hypotheses[i]]) }));
+}
+
+const RQ_AREA = { width: 1772, height: 802 }; // card 1820 × 866 minus 24px / 32px padding
+const RQ_GAP = 20;
+
+/* Rainbow sheet: one or more tables (participants × tasks, each cell colored by result) */
+const RAINBOW_STATUSES = {
+  success: { label: 'Success', color: '#87FFA8' },
+  challenging: { label: 'Challenging', color: '#FFF8C1' },
+  fail: { label: 'Fail', color: '#FF9AA2' },
+};
+// Success / Challenging / Fail legend shown at the top right; `folder` holds that slide's colored icons,
+// `statuses` gives the labels.
+const statusLegend = (folder, statuses = RAINBOW_STATUSES) => `
+  <div class="rb-legend">
+    ${Object.entries(statuses).map(([key, s]) => `
+      <div class="rb-legend-item">
+        <img src="assets/${folder}/dot-${key}.svg" alt="">
+        <span class="rb-dash"><img src="assets/${folder}/dash-${key}.svg" alt=""></span>
+        <span>${s.label}</span>
+      </div>`).join('')}
+  </div>`;
+
+/* Task Results: numbered results in two columns, the number circle colored by result */
+const TASK_RESULT_COLORS = {
+  success: { label: 'Success', color: '#1EB649' },
+  challenging: { label: 'Challenging', color: '#EAD324' },
+  fail: { label: 'Fail', color: '#EC3342' },
+};
+const TR_AREA_HEIGHT = 866; // 1080 − 164 top − 50 bottom margin
+const TR_GAP = 35;
+const TR_COLUMN_WIDTH = (1820 - 35) / 2;
+const TR_TEXT_WIDTH = TR_COLUMN_WIDTH - 65 - 24; // minus number circle and gap
+const TR_MAX_LINES = 3;
+const TR_LINE_HEIGHT = 28 * 1.45;
+
+const taskResultItem = (n, result) => `
+  <div class="tr-item">
+    <div class="tr-num" style="background:${TASK_RESULT_COLORS[result.status]?.color || '#d4d4d8'}">${n}</div>
+    <div class="rich tr-text">${sanitizeRichText(result.text)}</div>
+  </div>`;
+
+/* Detailed Info (type 1): task infos on the left, one image on the right (like Wireflow) */
+const DI_AREA = { width: 904, height: 881 }; // 1080 − 149 top − 50 bottom margin
+const DI_GAP = 25;
+const DI_DETAILS_WIDTH = 884;
+const DI_MAX_PARTICIPANTS = 20;
+const DI_TITLE_MAX_LINES = 2;
+const DI_WIDE_WIDTH = 1820; // content width when the image is removed
+
+// The image can be removed (and added back); without it the task infos use the full page width.
+const DI_IMAGE_FIELD = {
+  key: 'image', label: 'Image', type: 'image', size: [901, 881], hint: 'Slot size: 901 × 881 px',
+  removable: true, addLabel: 'Add image',
+};
+const diWide = (data) => !isShown(data, DI_IMAGE_FIELD);
+
+const newTaskInfo = () => ({ title: '', details: '', participants: null });
+
+// One task info, or a continuation of it: `head` = false leaves out the description and participants.
+const detailedInfoItem = (info, { head = true, details = sanitizeRichText(info.details) } = {}) => `
+  <div class="di-item">
+    ${head ? `<p class="di-title">${withBreaks(info.title)}</p>` : ''}
+    ${head && info.participants ? `
+      <div class="di-users">
+        ${info.participants.map((status) => `
+          <img class="di-user${TASK_RESULT_COLORS[status] ? '' : ' unset'}" src="assets/detailed-info/user-${TASK_RESULT_COLORS[status] ? status : 'success'}.svg" alt="">`).join('')}
+      </div>` : ''}
+    <div class="rich di-details">${details}</div>
+  </div>`;
+
+// Details split into separately placeable blocks: each paragraph, each bullet as its own list,
+// and loose text (typed before any paragraph exists, or separated by line breaks) as a paragraph.
+function richTextBlocks(html) {
+  const el = document.createElement('div');
+  el.innerHTML = sanitizeRichText(html);
+  const blocks = [];
+  let loose = '';
+  const flush = () => {
+    if (!richTextIsEmpty(loose)) blocks.push(`<p>${loose}</p>`);
+    loose = '';
+  };
+  el.childNodes.forEach((node) => {
+    if (node.nodeName === 'UL') { flush(); node.querySelectorAll('li').forEach((li) => blocks.push(`<ul>${li.outerHTML}</ul>`)); }
+    else if (node.nodeName === 'P') { flush(); blocks.push(node.outerHTML); }
+    else if (node.nodeName === 'BR') flush();
+    else loose += node.nodeType === Node.TEXT_NODE ? escapeHtml(node.textContent) : node.outerHTML;
+  });
+  flush();
+  return blocks;
+}
+
+// Task infos stack down the left column. Details have no length limit: whatever does not fit
+// continues on the next (identical) slide, paragraph by paragraph / bullet by bullet.
+function paginateTaskInfos(infos, wide) {
+  const slides = [[]];
+  let used = 0;
+  const listHeight = (html) => measureHeight(`<div class="di-list${wide ? ' wide' : ''}" style="height:auto">${html}</div>`);
+  infos.forEach((info) => {
+    const blocks = richTextBlocks(info.details);
+    const [first = '', ...rest] = blocks;
+    const units = [
+      { head: true, html: first, height: listHeight(detailedInfoItem(info, { details: first })) },
+      ...rest.map((html) => ({ head: false, html, height: listHeight(`<div class="rich di-details">${html}</div>`) })),
+    ];
+    let fragment = null;
+    units.forEach((unit) => {
+      const slide = slides.at(-1);
+      const gap = fragment ? 0 : (slide.length ? DI_GAP : 0);
+      if (slide.length && used + gap + unit.height > DI_AREA.height) {
+        slides.push([]);
+        used = 0;
+        fragment = null;
+      }
+      if (!fragment) {
+        used += slides.at(-1).length ? DI_GAP : 0;
+        fragment = { info, head: unit.head, blocks: [] };
+        slides.at(-1).push(fragment);
+      }
+      fragment.blocks.push(unit.html);
+      used += unit.height;
+    });
+  });
+  return slides;
+}
+
+const RB_AREA_HEIGHT = 886; // 1080 − 144 top − 50 bottom margin
+const RB_SHEET_GAP = 40;
+const RB_MAX_PARTICIPANTS = 20;
+
+const newRainbowTask = (participants) => ({ text: '', results: Array(participants).fill('') });
+const newRainbowSheet = () => ({ link: '', participants: [], tasks: [newRainbowTask(0)] }); // participant count is chosen first
+
+const rbHeadRow = (sheet) => `
+  <div class="rb-row rb-head">
+    <a class="rb-cell rb-first" href="${escapeHtml(normalizeUrl(sheet.link))}" target="_blank" rel="noopener">Figma link</a>
+    ${sheet.participants.map((p) => `<div class="rb-cell">${withBreaks(p.info)}</div>`).join('')}
+  </div>`;
+
+const rbTaskRow = (sheet, task) => `
+  <div class="rb-row">
+    <div class="rb-cell rb-first rb-task">${escapeHtml(task.text)}</div>
+    ${sheet.participants.map((_, i) => `
+      <div class="rb-cell rb-result" style="background:${RAINBOW_STATUSES[task.results[i]]?.color || '#fff'}"></div>`).join('')}
+  </div>`;
+
+// Above 10 participants the columns get narrow, so header text and padding shrink to stay readable.
+const rbSheetClass = (sheet) => `rb-sheet${sheet.participants.length > 10 ? ' dense' : ''}`;
+const rbSheet = (sheet, tasks) => `<div class="${rbSheetClass(sheet)}">${rbHeadRow(sheet)}${tasks.map((t) => rbTaskRow(sheet, t)).join('')}</div>`;
+
+// Sheets stack down the slide (50px bottom margin). A sheet that doesn't fit in the space left
+// moves whole to a new slide; only a sheet taller than an entire slide is split, repeating its header row.
+function paginateRainbow(sheets) {
+  const slides = [[]];
+  let used = 0;
+  const startSlide = () => { slides.push([]); used = 0; };
+  const startFragment = (sheet, headHeight) => {
+    if (slides.at(-1).length) used += RB_SHEET_GAP;
+    used += headHeight;
+    const fragment = { sheet, tasks: [] };
+    slides.at(-1).push(fragment);
+    return fragment;
+  };
+
+  sheets.forEach((sheet) => {
+    const headHeight = measureHeight(rbSheet(sheet, []));
+    const rowHeights = sheet.tasks.map((task) => measureHeight(`<div class="${rbSheetClass(sheet)}">${rbTaskRow(sheet, task)}</div>`));
+    const sheetHeight = headHeight + rowHeights.reduce((sum, h) => sum + h, 0);
+    if (slides.at(-1).length && used + RB_SHEET_GAP + sheetHeight > RB_AREA_HEIGHT) startSlide();
+
+    let fragment = startFragment(sheet, headHeight);
+    rowHeights.forEach((height, i) => {
+      if (fragment.tasks.length && used + height > RB_AREA_HEIGHT) {
+        startSlide();
+        fragment = startFragment(sheet, headHeight);
+      }
+      fragment.tasks.push(sheet.tasks[i]);
+      used += height;
+    });
+  });
+  return slides;
+}
+
+/* Summary: Results and Recommendation columns, one bullet per line; overflow continues on an identical slide */
+const SM_COLUMN_WIDTH = (1820 - 35) / 2;
+const SM_TEXT_WIDTH = SM_COLUMN_WIDTH - 36; // minus the bullet indent
+const SM_LIST_HEIGHT = 866 - 60 - 24; // column minus the 60px heading and its gap
+const SM_GAP = 20; // space between bullets (.rich li)
+const SUMMARY_COLUMNS = [
+  { key: 'results', title: 'Results', icon: 'assets/summary/icon-results.svg' },
+  { key: 'recommendations', title: 'Recommendations', icon: 'assets/summary/icon-recommendation.svg' },
+];
+const summaryField = (key, label, noun) => ({
+  key,
+  label,
+  type: 'richtext',
+  bullets: false,
+  paged: true,
+  countLabel: [noun, `${noun}s`],
+  placeholder: `Write one ${noun} per line…`,
+  hint: 'Press Enter to start a new point. Points that do not fit continue on a new slide.',
+  fit: { className: 'rich', width: SM_TEXT_WIDTH, height: SM_LIST_HEIGHT },
+});
+
+// Each column is paginated on its own; slide i shows page i of both (a column that ends earlier stays empty).
+function paginateSummary(d) {
+  const pages = SUMMARY_COLUMNS.map(({ key }) => {
+    const lines = richTextLines(d[key]);
+    const heights = lines.map((line) => measureHeight(`<ul class="rich" style="width:${SM_COLUMN_WIDTH}px"><li>${line}</li></ul>`));
+    return paginate(heights, SM_LIST_HEIGHT, SM_GAP).map((indexes) => indexes.map((i) => lines[i]));
+  });
+  const count = Math.max(...pages.map((p) => p.length));
+  return Array.from({ length: count }, (_, i) => ({
+    columns: SUMMARY_COLUMNS.map((column, k) => ({ ...column, lines: pages[k][i] || [], first: i === 0 })),
+  }));
+}
+
+// Grey panel art shared by the Cover and Thank You slides: shapes, Bir logo and brand logos.
+const coverFrame = () => `
+  <img class="cover-shape cover-shape-1" src="assets/cover/bg-shape-1.svg" alt="">
+  <img class="cover-shape cover-shape-2" src="assets/cover/bg-shape-2.svg" alt="">
+  <img class="cover-logo" src="assets/logo-bir.svg" alt="bir">
+  <div class="cover-brands">
+    <span><img src="assets/cover/logo-birbank.svg" alt="birbank"></span>
+    <span class="overhang"><img src="assets/cover/logo-m10.svg" alt="m10"></span>
+    <span><img src="assets/cover/logo-birmarket.svg" alt="birmarket"></span>
+    <span class="overhang"><img src="assets/cover/logo-million.svg" alt="million"></span>
+  </div>`;
+
+const TEMPLATES = [
+  {
+    id: 'cover',
+    name: 'Cover',
+    base: true,
+    protected: true,
+    permanent: true,
+    fields: [
+      { key: 'title', label: 'Task name', type: 'text', placeholder: 'Enter the task name', max: 35 },
+      { key: 'subtitle', label: 'Report type', type: 'text', placeholder: 'Enter the report type', max: 38 },
+      ...COVER_META.map((m) => ({ ...m, type: 'text' })),
+    ],
+    render: (d) => `
+      <div class="slide-panel cover">
+        ${coverFrame()}
+        <div class="cover-headline">
+          <p class="cover-title" data-fit data-fit-min="64">${escapeHtml(d.title)}</p>
+          <p class="cover-subtitle">${escapeHtml(d.subtitle)}</p>
+        </div>
+        <div class="cover-meta">
+          ${COVER_META.map((m) => `
+            <div class="cover-meta-item ${m.key}${isShown(d, m) ? '' : ' is-hidden'}">
+              <p>${m.label}:</p>
+              <p class="value">${escapeHtml(d[m.key])}</p>
+            </div>`).join('')}
+        </div>
+      </div>`,
+  },
+  {
+    id: 'wireflow',
+    name: 'Wireflow',
+    base: true,
+    protected: true,
+    fields: [
+      {
+        key: 'links',
+        label: 'Links',
+        type: 'links',
+        max: 4,
+        titleMax: 25,
+        default: [
+          { title: 'Useberry prototype link', url: '' },
+          { title: 'Figma link (Verified)', url: '' },
+          { title: 'Figma link (Unverified)', url: '' },
+        ],
+      },
+      { key: 'image', label: 'Wireflow image', type: 'image', size: [1820, 926], hint: 'Slot size: 1820 × 926 px' },
+    ],
+    render: (d) => `
+      ${bgShapes()}
+      <div class="wf-head">
+        <p class="slide-title">Wireflow</p>
+        <div class="wf-links">
+          ${(d.links || []).map((link) => `
+            <a class="wf-link" href="${escapeHtml(normalizeUrl(link.url))}" target="_blank" rel="noopener">${escapeHtml(link.title)}</a>`).join('')}
+        </div>
+      </div>
+      <div class="wf-image">
+        ${d.image ? `<img ${imageAttrs(d, 'image')} alt="Wireflow">` : '<span>Wireflow image · 1820 × 926</span>'}
+      </div>`,
+  },
+  {
+    id: 'methodology',
+    name: 'Research Methodology',
+    base: true,
+    protected: true,
+    fields: [
+      ...METHODOLOGY_CARDS.map((card) => ({
+        key: card.key,
+        label: card.title,
+        type: 'richtext',
+        placeholder: card.placeholder,
+        fit: { className: 'rich rm-content', width: 389, height: 703, lineHeight: 24 * 1.45 },
+      })),
+      BRANCH_FIELD,
+    ],
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">Research Methodology</p>
+        ${isShown(d, BRANCH_FIELD) ? `
+          <div class="branch">
+            <img src="assets/icon-location.svg" alt="">
+            <span>${escapeHtml(d.branch)}</span>
+          </div>` : ''}
+      </div>
+      <div class="rm-cards">
+        ${METHODOLOGY_CARDS.map((card) => `
+          <div class="rm-card">
+            <div class="rm-card-title">${card.title}</div>
+            <div class="rich rm-content">${sanitizeRichText(d[card.key])}</div>
+          </div>`).join('')}
+      </div>`,
+  },
+  {
+    id: 'hypothesis',
+    name: 'Hypotheses',
+    base: true,
+    protected: true,
+    fields: [{
+      key: 'hypotheses',
+      label: 'Hypotheses',
+      type: 'list',
+      min: 1,
+      itemLabel: 'Hypothesis',
+      placeholder: 'Write a hypothesis…',
+      statuses: HYPOTHESIS_RESULTS,
+      statusName: 'result',
+      default: [{ text: '', status: '' }],
+      maxLines: HYP_MAX_LINES,
+      fit: { className: 'rich hyp-text', width: HYP_TEXT_WIDTH, height: Math.ceil(HYP_LINE_HEIGHT * HYP_MAX_LINES), lineHeight: HYP_LINE_HEIGHT },
+    }],
+    split: (d) => paginateHypotheses(d.hypotheses),
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head"><p class="slide-title">Hypotheses</p></div>
+      <div class="hyp-list">${d.items.map(([n, item]) => hypothesisItem(n, item)).join('')}</div>`,
+  },
+  {
+    id: 'questions',
+    name: 'Research Questions',
+    base: true,
+    protected: true,
+    fields: [{
+      key: 'questions',
+      label: 'Research questions',
+      type: 'richtext',
+      bullets: false,
+      paged: true, // one question per line; lines that don't fit continue on extra slides
+      countLabel: ['question', 'questions'],
+      placeholder: 'Write one question per line…',
+      hint: 'Press Enter to start a new question. Questions that do not fit continue on a new slide.',
+      fit: { className: 'rich rq-list', width: RQ_AREA.width, height: RQ_AREA.height },
+    }],
+    split: (d) => {
+      const lines = richTextLines(d.questions);
+      const heights = lines.map((line) => measureHeight(`<ul class="rich rq-list" style="width:${RQ_AREA.width}px"><li>${line}</li></ul>`));
+      return paginate(heights, RQ_AREA.height, RQ_GAP).map((indexes) => ({ lines: indexes.map((i) => lines[i]) }));
+    },
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head"><p class="slide-title">Research Questions</p></div>
+      <div class="rq-card">
+        <ul class="rich rq-list">${d.lines.map((line) => `<li>${line}</li>`).join('')}</ul>
+      </div>`,
+  },
+  {
+    id: 'rainbow',
+    name: 'Rainbow Sheet',
+    base: true,
+    protected: true,
+    fields: [{
+      key: 'sheets',
+      label: 'Rainbow Sheets',
+      type: 'rainbow',
+      default: [newRainbowSheet()],
+      maxParticipants: RB_MAX_PARTICIPANTS,
+      infoMax: 40,
+      taskMax: 150,
+    }],
+    split: (d) => paginateRainbow(d.sheets).map((fragments) => ({ fragments })),
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">Rainbow Sheet</p>
+        ${statusLegend('rainbow')}
+      </div>
+      <div class="rb-sheets">${d.fragments.map((f) => rbSheet(f.sheet, f.tasks)).join('')}</div>`,
+  },
+  {
+    id: 'taskResults',
+    pinned: true, // always right after Rainbow Sheet
+    name: 'Task Results',
+    fields: [{
+      key: 'results',
+      label: 'Results',
+      type: 'list',
+      min: 1,
+      itemLabel: 'Result',
+      placeholder: 'Write the task result…',
+      statuses: TASK_RESULT_COLORS,
+      default: [{ text: '', status: '' }],
+      maxLines: TR_MAX_LINES,
+      fit: { className: 'rich tr-text', width: TR_TEXT_WIDTH, height: Math.ceil(TR_LINE_HEIGHT * TR_MAX_LINES), lineHeight: TR_LINE_HEIGHT },
+    }],
+    // Results fill the left column, then the right one; the rest continue on an identical slide.
+    split: (d) => {
+      const heights = d.results.map((result, i) => measureHeight(
+        `<div class="tr-col" style="width:${TR_COLUMN_WIDTH}px">${taskResultItem(i + 1, result)}</div>`,
+      ));
+      const columns = paginate(heights, TR_AREA_HEIGHT, TR_GAP)
+        .map((indexes) => indexes.map((i) => [i + 1, d.results[i]]));
+      return Array.from({ length: Math.ceil(columns.length / 2) }, (_, s) => ({ columns: columns.slice(s * 2, s * 2 + 2) }));
+    },
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">Task Results</p>
+        ${statusLegend('task-results')}
+      </div>
+      <div class="tr-area">
+        ${d.columns.map((column) => `
+          <div class="tr-col">${column.map(([n, result]) => taskResultItem(n, result)).join('')}</div>`).join('')}
+      </div>`,
+  },
+  {
+    id: 'detailedInfo1',
+    name: 'Detailed Information (Type 1)',
+    fields: [
+      {
+        key: 'infos',
+        label: 'Task information',
+        type: 'taskInfos',
+        default: [newTaskInfo()],
+        maxParticipants: DI_MAX_PARTICIPANTS,
+        titleMaxLines: DI_TITLE_MAX_LINES,
+        // The description wraps in the left column, or across the page when the image is removed.
+        titleBox: (data) => ({ className: 'di-title', width: diWide(data) ? DI_WIDE_WIDTH : DI_AREA.width }),
+        // Details have no limit (they continue on the next slide), so the box is unbounded.
+        fit: { className: 'rich di-details', width: DI_DETAILS_WIDTH, height: Infinity },
+      },
+      DI_IMAGE_FIELD,
+    ],
+    // Content that doesn't fit continues on an identical slide (with the same image).
+    split: (d) => paginateTaskInfos(d.infos, diWide(d)).map((fragments) => ({ ...d, fragments })),
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">Detailed Information</p>
+        ${statusLegend('task-results')}
+      </div>
+      <div class="di-list${diWide(d) ? ' wide' : ''}">
+        ${d.fragments.map((f) => detailedInfoItem(f.info, { head: f.head, details: f.blocks.join('') })).join('')}
+      </div>
+      ${diWide(d) ? '' : `
+        <div class="di-image">
+          ${d.image ? `<img ${imageAttrs(d, 'image')} alt="">` : '<span>Image · 901 × 881</span>'}
+        </div>`}`,
+  },
+  {
+    id: 'detailedInfo2',
+    name: 'Detailed Information (Type 2)',
+    fields: [
+      // No character limit: one line on the slide, cut off with "…" where it runs out of room.
+      { key: 'title', label: 'Header', type: 'text', placeholder: 'Enter the task header' },
+      { key: 'legend', label: 'Legend', type: 'legend', default: true },
+      { key: 'image', label: 'Image', type: 'image', size: [1820, 926], hint: 'Slot size: 1820 × 926 px' },
+    ],
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">${escapeHtml(d.title)}</p>
+        ${d.legend ? statusLegend('task-results') : ''}
+      </div>
+      <div class="wf-image">
+        ${d.image ? `<img ${imageAttrs(d, 'image')} alt="">` : '<span>Image · 1820 × 926</span>'}
+      </div>`,
+  },
+  {
+    id: 'summary',
+    name: 'Summary',
+    base: true,
+    protected: true,
+    fromEnd: 2, // second from last, right after Hypotheses Results
+    fields: [summaryField('results', 'Results', 'result'), summaryField('recommendations', 'Recommendations', 'recommendation')],
+    split: paginateSummary,
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head"><p class="slide-title">Summary</p></div>
+      <div class="sm-area">
+        ${d.columns.map((c) => `
+          <div class="sm-col">
+            ${c.first || c.lines.length ? `
+              <div class="sm-head"><img src="${c.icon}" alt=""><span>${c.title}</span></div>
+              <ul class="rich">${c.lines.map((line) => `<li>${line}</li>`).join('')}</ul>` : ''}
+          </div>`).join('')}
+      </div>`,
+  },
+  {
+    id: 'hypothesisResults',
+    name: 'Hypotheses Results',
+    linkedTo: 'hypothesis', // the Hypotheses page's items, numbers colored by the result chosen there
+    fromEnd: 3,
+    linkedNote: 'Choose a result for each hypothesis there. Each number on this page takes the color of its result.',
+    fields: [],
+    split: (d) => paginateHypotheses(d.hypotheses),
+    render: (d) => `
+      ${bgShapes()}
+      <div class="slide-head">
+        <p class="slide-title">Hypotheses Results</p>
+        ${statusLegend('task-results', HYPOTHESIS_RESULTS)}
+      </div>
+      <div class="hyp-list">
+        ${d.items.map(([n, item]) => hypothesisItem(n, item, HYPOTHESIS_RESULTS[item.status]?.color || '#d4d4d8')).join('')}
+      </div>`,
+  },
+  {
+    id: 'thankYou',
+    name: 'Thank You',
+    base: true,
+    protected: true,
+    permanent: true,
+    fromEnd: 1, // always the last page
+    fields: [],
+    render: () => `
+      <div class="slide-panel">
+        ${coverFrame()}
+        <p class="thanks">Thank You!</p>
+      </div>`,
+  },
+];

@@ -1,0 +1,140 @@
+/* Presentation slides (1920×1080) — these styles are what ends up in the PDF */
+.page {
+  position: relative; flex: none; width: 1920px; height: 1080px; overflow: hidden;
+  background: #fff; color: #010101; font-family: Inter, sans-serif;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, .08);
+}
+.page p { margin: 0; }
+/* Every link on a slide is underlined (and stays clickable in the PDF) */
+:where(.page a) { color: inherit; text-decoration: underline; text-decoration-skip-ink: none; } /* :where keeps it overridable */
+.preview .page { zoom: var(--zoom); cursor: pointer; outline: 0 solid #000; outline-offset: 10px; }
+.preview .page.selected { outline-width: 6px; }
+
+/* Shared: rounded grey content panel with 60px white margin */
+.slide-panel { position: absolute; inset: 60px; overflow: hidden; border-radius: 40px; background: #f3f3f3; }
+
+/* Cover */
+.cover-shape { position: absolute; width: 912.566px; height: 1501.12px; }
+.cover-shape-1 { left: -316.66px; top: -680.07px; transform: scaleY(-1); }
+.cover-shape-2 { left: 74.07px; top: 397.84px; }
+.cover-logo { position: absolute; left: 50px; top: 50px; width: 227.998px; height: 114.004px; }
+
+.cover-brands { position: absolute; top: 72px; right: 50px; display: flex; gap: 40px; align-items: center; }
+.cover-brands span { display: flex; align-items: center; height: 70px; }
+.cover-brands .overhang { position: relative; align-items: flex-end; height: 45.5px; margin-bottom: 24.5px; }
+
+.cover-headline { position: absolute; left: 50px; top: 412px; width: 1700px; display: flex; flex-direction: column; gap: 5px; line-height: 1.45; }
+.cover-title { font-size: 96px; font-weight: 700; }
+.cover-subtitle { font-size: 72px; font-weight: 600; }
+
+.cover-meta { position: absolute; left: 50px; top: 730px; display: grid; grid-template-columns: repeat(4, 395px); gap: 40px; font-size: 24px; line-height: 1.45; }
+.cover-meta .value { font-weight: 600; }
+.cover-meta .tribe { grid-column: 1; }
+.cover-meta .is-hidden { visibility: hidden; }
+
+/* Safety net: text never spills into neighbouring slots, even with very wide characters */
+.cover-title, .cover-subtitle, .cover-meta p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Thank You: centered on the same panel as the cover */
+.thanks { position: absolute; inset: 0; display: grid; place-items: center; font-size: 96px; font-weight: 700; line-height: 1.45; }
+
+/* Shared: background shapes and headline used by content slides */
+.bg-shape { position: absolute; width: 908.002px; height: 1443.11px; }
+.bg-shape-1 { left: -293.95px; top: -645.95px; transform: scaleY(-1); }
+.bg-shape-2 { left: 0; top: 456.95px; }
+.slide-head { position: absolute; left: 50px; top: 50px; width: 1820px; display: flex; align-items: center; gap: 50px; }
+.branch { flex: none; display: flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 500; line-height: 32px; white-space: nowrap; }
+.branch img { width: 30px; height: 30px; }
+.slide-title { flex: 1; min-width: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 44px; font-weight: 700; line-height: 1.45; }
+
+/* Rich text (bold + bullet lists) written in the editor */
+.rich { font-size: 24px; line-height: 1.45; overflow-wrap: break-word; }
+.rich p { min-height: 1.45em; }
+.rich ul { margin: 0; padding: 0; list-style: disc; }
+.rich li { margin: 0 0 20px 36px; }
+.rich li:last-child { margin-bottom: 0; }
+.rich b, .rich strong { font-weight: 700; }
+
+/* Wireflow */
+.wf-head { position: absolute; left: 50px; top: 50px; width: 1820px; display: flex; align-items: center; gap: 50px; }
+.wf-links { display: flex; gap: 24px; }
+.wf-link { display: flex; align-items: center; height: 40px; padding: 4px 30px; border-radius: 100px; background: #f4f4f4; color: #7d7d7d; font-size: 20px; font-weight: 500; white-space: nowrap; }
+
+.wf-image { position: absolute; left: 50px; top: 134px; width: 1820px; height: 926px; display: grid; place-items: center; overflow: hidden; }
+
+/* User image inside a fixed slot: always centered; the fit mode comes from the editor (see imageAttrs) */
+.slot-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; }
+.wf-image span { font-size: 28px; font-weight: 500; color: #a1a1aa; }
+.wf-image:has(span) { border: 3px dashed #d4d4d8; border-radius: 24px; background: rgba(255, 255, 255, .6); }
+
+/* Research Methodology: 4 cards; text must fit the card content box (389 × 703) */
+.rm-cards { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; display: flex; gap: 24px; }
+.rm-card { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 40px; padding: 32px 24px; border-radius: 32px; background: #f8f8f8; }
+.rm-card-title { padding: 12px 16px; border-radius: 16px; background: #e4e4e4; font-size: 24px; font-weight: 600; line-height: 1.45; }
+.rm-content { width: 389px; height: 703px; overflow: hidden; }
+
+/* Hypotheses: numbered list down to a 50px bottom margin (same as the sides); overflow continues on another slide */
+.hyp-list { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; display: flex; flex-direction: column; gap: 35px; }
+.hyp-item { display: flex; align-items: center; gap: 24px; }
+.hyp-num { flex: none; width: 65px; padding: 12px 16px; border-radius: 12px; background: #404040; color: #fff; font-size: 28px; font-weight: 600; line-height: 1.45; text-align: center; }
+.hyp-text { flex: 1; min-width: 0; font-size: 28px; line-height: 1.45; }
+
+/* Research Questions: one bullet per question in a grey card; overflow continues on another slide */
+.rq-card { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; padding: 32px 24px; border-radius: 24px; background: #f8f8f8; }
+.rq-list.rich { margin: 0; padding: 0; list-style: disc; line-height: 40px; }
+
+/* Rainbow sheet */
+.rb-legend { flex: none; display: flex; align-items: center; gap: 24px; }
+.rb-legend-item { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 500; white-space: nowrap; }
+.rb-legend-item > img { width: 32px; height: 32px; }
+.rb-dash { position: relative; width: 12px; height: 0; }
+.rb-dash img { position: absolute; left: -2px; top: -2px; width: 16px; height: 4px; }
+
+.rb-sheets { position: absolute; left: 50px; top: 144px; width: 1820px; display: flex; flex-direction: column; gap: 40px; }
+.rb-sheet { width: 1820px; background: #fff; }
+.rb-row { display: flex; }
+/* Figma draws strokes inside the box, so padding gives back the 1px borders to keep its row heights */
+.rb-cell { flex: 1; min-width: 0; display: flex; align-items: center; padding: 20px 16px 19px; border: solid #010101; border-width: 0 1px 1px 0; font-size: 18px; line-height: normal; overflow-wrap: break-word; }
+.rb-first { flex: none; width: 275px; border-left-width: 1px; }
+.rb-head .rb-cell { justify-content: center; padding-top: 19px; border-top-width: 1px; line-height: 20px; text-align: center; }
+.rb-head .rb-first { border-top-left-radius: 16px; }
+.rb-result { padding: 0; }
+.rb-sheet.dense .rb-head .rb-cell:not(.rb-first) { padding-left: 4px; padding-right: 4px; font-size: 13px; line-height: 16px; overflow-wrap: anywhere; }
+
+/* Task Results: two columns of numbered results, the circle colored by result */
+.tr-area { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; display: flex; gap: 35px; }
+.tr-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 35px; }
+.tr-item { display: flex; align-items: center; gap: 24px; }
+.tr-num { flex: none; width: 65px; padding: 12px 16px; border-radius: 1000px; color: #fff; font-size: 28px; font-weight: 600; line-height: 1.45; text-align: center; }
+.tr-text { flex: 1; min-width: 0; font-size: 28px; line-height: 1.45; }
+
+/* Detailed Info (type 1): task infos left, image slot right */
+.di-list { position: absolute; left: 50px; top: 149px; width: 904px; height: 881px; display: flex; flex-direction: column; gap: 25px; }
+.di-item { display: flex; flex-direction: column; gap: 20px; }
+.di-title { font-size: 28px; font-weight: 700; line-height: normal; color: #3b3b3b; overflow-wrap: break-word; }
+.di-users { display: flex; flex-wrap: wrap; gap: 24px; }
+.di-user { width: 46px; height: 55px; }
+.di-user.unset { filter: grayscale(1); opacity: .35; }
+.rich.di-details { width: 884px; font-size: 18px; line-height: 1.6; }
+.di-list.wide { width: 1820px; }
+.di-list.wide .rich.di-details { width: 1800px; }
+.rich.di-details li { margin: 0 0 0 27px; }
+.di-image { position: absolute; left: 969px; top: 149px; width: 901px; height: 881px; display: grid; place-items: center; overflow: hidden; }
+.di-image span { font-size: 28px; font-weight: 500; color: #a1a1aa; }
+.di-image:has(span) { border: 3px dashed #d4d4d8; border-radius: 24px; background: rgba(255, 255, 255, .6); }
+
+/* Summary: Results and Recommendation columns */
+.sm-area { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; display: flex; gap: 35px; }
+.sm-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.sm-head { display: flex; align-items: center; gap: 24px; font-size: 40px; font-weight: 600; line-height: 48px; }
+.sm-head img { width: 60px; height: 60px; }
+
+/* Print → PDF: one slide per page */
+@page { size: 1920px 1080px; margin: 0; }
+@media print {
+  .topbar, .sidebar, .editor, .modal-bg, .toast { display: none !important; }
+  .app { display: block; height: auto; }
+  .preview { display: block; padding: 0; overflow: visible; }
+  .preview .page { zoom: 1; margin: 0; box-shadow: none; outline: none; break-after: page; }
+  .page { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bir Reports</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/report.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-start">
+        <button class="icon-btn nav-toggle" id="btnNav" type="button"></button>
+        <img class="brand-logo" src="assets/logo-bir.svg" alt="bir">
+      </div>
+      <button class="btn" id="btnPdf">Download PDF</button>
+    </header>
+
+    <aside class="sidebar">
+      <div id="pageList"></div>
+      <button class="add-page" id="btnAdd" title="Add page">+<span> Add page</span></button>
+    </aside>
+
+    <section class="editor" id="editor"></section>
+    <main class="preview" id="preview"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="modal-bg" id="pickerModal">
+    <div class="modal">
+      <div class="modal-head"><h3>Choose a page design</h3><button class="close-x" aria-label="Close"></button></div>
+      <div class="tpl-grid" id="tplGrid"></div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="pdfModal">
+    <form class="modal small" id="pdfForm">
+      <div class="modal-head"><h3>Download PDF</h3><button type="button" class="close-x" aria-label="Close"></button></div>
+      <div class="field">
+        <label for="reportName">Report name</label>
+        <input type="text" id="reportName" required autocomplete="off">
+      </div>
+      <div class="modal-actions"><button class="btn" type="submit">Download</button></div>
+    </form>
+  </div>
+
+  <div class="modal-bg" id="confirmModal">
+    <form class="modal small" id="confirmForm">
+      <div class="modal-head"><h3 id="confirmTitle"></h3><button type="button" class="close-x" aria-label="Close"></button></div>
+      <p class="modal-text" id="confirmText"></p>
+      <div id="lockedFields" hidden>
+        <p class="notice">This page is protected. If you delete it, your manager will be notified.</p>
+        <div class="field">
+          <label for="userName">Your full name</label>
+          <input type="text" id="userName" autocomplete="name">
+        </div>
+      </div>
+      <p class="error" id="confirmError" hidden></p>
+      <div class="modal-actions">
+        <button class="btn secondary close-x-btn" type="button">Cancel</button>
+        <button class="btn" type="submit" id="confirmSubmit"></button>
+      </div>
+    </form>
+  </div>
+
+  <script src="js/templates.js"></script>
+  <script src="js/notify.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
