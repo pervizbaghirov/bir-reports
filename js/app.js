@@ -1341,19 +1341,25 @@ $('#btnPdf').addEventListener('click', () => {
   input.select();
 });
 
-$('#pdfForm').addEventListener('submit', (e) => {
+// The PDF is built in the browser and saved straight away (see pdf.js), named after the report.
+$('#pdfForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   state.reportName = $('#reportName').value.trim();
-  renderPreview();
   save();
   closeModals();
 
-  const appTitle = document.title;
-  document.title = state.reportName; // becomes the PDF file name
-  requestAnimationFrame(() => {
-    window.print();
-    document.title = appTitle;
-  });
+  const button = $('#btnPdf');
+  button.disabled = true;
+  showToast('Preparing the PDF…', 120000);
+  try {
+    await downloadPdf(state.reportName);
+    showToast('The PDF has been downloaded.');
+  } catch (err) {
+    console.error(err);
+    showToast('The PDF could not be created. Please try again.', 4000);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 /* ---------- Init ---------- */

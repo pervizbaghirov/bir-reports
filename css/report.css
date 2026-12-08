@@ -136,5 +136,6 @@
   .app { display: block; height: auto; }
   .preview { display: block; padding: 0; overflow: visible; }
   .preview .page { zoom: 1; margin: 0; box-shadow: none; outline: none; break-after: page; }
+  .preview .page:last-child { break-after: auto; } /* no blank page after the last slide */
   .page { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
