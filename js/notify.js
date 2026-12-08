@@ -7,8 +7,8 @@
 const NOTIFY = {
   endpoint: 'https://api.web3forms.com/submit',
   accessKey: '3a88768e-60a3-4456-ab54-c83a49dc1988',
-  subject: 'Bir Reports: protected page deleted',
-  fromName: 'Bir Reports',
+  subject: 'Birreports: protected page deleted',
+  fromName: 'Birreports',
 };
 
 // 08.12.2026, 14:35
@@ -21,7 +21,7 @@ const notificationText = ({ userName, pageName, pageNo, reportName, date = new D
   'Hello,',
   `${userName} deleted the protected page "${pageName}" (page ${pageNo}) from the report "${reportName || 'Untitled report'}".`,
   `Date and time: ${formatDateTime(date)}`,
-  'This is an automatic notification from Bir Reports.',
+  'This is an automatic notification from Birreports.',
 ].join('\n\n');
 
 async function notifyManager(details) {
