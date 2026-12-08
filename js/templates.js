@@ -32,6 +32,43 @@
  *              Mark single-line text with `data-fit data-fit-min="<px>"` to shrink its font until it fits.
  */
 
+/* Fixed slide text in Azerbaijani, used when a PDF is made in Azerbaijani (see translate.js).
+   English is the default; slideText() returns the text in the language being rendered. */
+const SLIDE_TEXT_AZ = {
+  Researcher: 'Tədqiqatçı',
+  Designer: 'Dizayner',
+  Intern: 'Təcrübəçi',
+  Tribe: 'Tribe', // team terms are kept as used in the bank
+  Squad: 'Squad',
+  Date: 'Tarix',
+  Quarter: 'Rüb',
+  Wireflow: 'Wireflow', // design term, kept
+  'Research Methodology': 'Tədqiqat metodologiyası',
+  'Research Goals': 'Tədqiqatın məqsədləri',
+  'Research Method': 'Tədqiqat metodu',
+  Segmentation: 'Seqmentasiya',
+  'Sample Size': 'Seçmənin həcmi',
+  Hypotheses: 'Fərziyyələr',
+  'Research Questions': 'Tədqiqat sualları',
+  'Rainbow Sheet': 'Rainbow cədvəli',
+  'Figma link': 'Figma linki',
+  Success: 'Uğurlu',
+  Challenging: 'Çətin',
+  Fail: 'Uğursuz',
+  'Task Results': 'Tapşırıqların nəticələri',
+  'Detailed Information': 'Ətraflı məlumat',
+  Summary: 'Yekun',
+  Results: 'Nəticələr',
+  Recommendations: 'Tövsiyələr',
+  'Hypotheses Results': 'Fərziyyələrin nəticələri',
+  Approved: 'Təsdiqləndi',
+  'Not enough data': 'Məlumat kifayət deyil',
+  Rejected: 'Təsdiqlənmədi',
+  'Thank You!': 'Təşəkkür edirik!',
+};
+let slideLanguage = 'en';
+const slideText = (text) => (slideLanguage === 'az' && SLIDE_TEXT_AZ[text]) || text;
+
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const withBreaks = (s) => escapeHtml(s).replace(/\n/g, '<br>');
@@ -220,7 +257,7 @@ const statusLegend = (folder, statuses = RAINBOW_STATUSES) => `
       <div class="rb-legend-item">
         <img src="assets/${folder}/dot-${key}.svg" alt="">
         <span class="rb-dash"><img src="assets/${folder}/dash-${key}.svg" alt=""></span>
-        <span>${s.label}</span>
+        <span>${slideText(s.label)}</span>
       </div>`).join('')}
   </div>`;
 
@@ -336,7 +373,7 @@ const newRainbowSheet = () => ({ link: '', participants: [], tasks: [newRainbowT
 
 const rbHeadRow = (sheet) => `
   <div class="rb-row rb-head">
-    <a class="rb-cell rb-first" href="${escapeHtml(normalizeUrl(sheet.link))}" target="_blank" rel="noopener">Figma link</a>
+    <a class="rb-cell rb-first" href="${escapeHtml(normalizeUrl(sheet.link))}" target="_blank" rel="noopener">${slideText('Figma link')}</a>
     ${sheet.participants.map((p) => `<div class="rb-cell">${withBreaks(p.info)}</div>`).join('')}
   </div>`;
 
@@ -452,7 +489,7 @@ const TEMPLATES = [
         <div class="cover-meta">
           ${COVER_META.map((m) => `
             <div class="cover-meta-item ${m.key}${isShown(d, m) ? '' : ' is-hidden'}">
-              <p>${m.label}:</p>
+              <p>${slideText(m.label)}:</p>
               <p class="value">${escapeHtml(d[m.key])}</p>
             </div>`).join('')}
         </div>
@@ -481,7 +518,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="wf-head">
-        <p class="slide-title">Wireflow</p>
+        <p class="slide-title">${slideText('Wireflow')}</p>
         <div class="wf-links">
           ${(d.links || []).map((link) => `
             <a class="wf-link" href="${escapeHtml(normalizeUrl(link.url))}" target="_blank" rel="noopener">${escapeHtml(link.title)}</a>`).join('')}
@@ -509,7 +546,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="slide-head">
-        <p class="slide-title">Research Methodology</p>
+        <p class="slide-title">${slideText('Research Methodology')}</p>
         ${isShown(d, BRANCH_FIELD) ? `
           <div class="branch">
             <img src="assets/icon-location.svg" alt="">
@@ -519,7 +556,7 @@ const TEMPLATES = [
       <div class="rm-cards">
         ${METHODOLOGY_CARDS.map((card) => `
           <div class="rm-card">
-            <div class="rm-card-title">${card.title}</div>
+            <div class="rm-card-title">${slideText(card.title)}</div>
             <div class="rich rm-content">${sanitizeRichText(d[card.key])}</div>
           </div>`).join('')}
       </div>`,
@@ -545,7 +582,7 @@ const TEMPLATES = [
     split: (d) => paginateHypotheses(d.hypotheses),
     render: (d) => `
       ${bgShapes()}
-      <div class="slide-head"><p class="slide-title">Hypotheses</p></div>
+      <div class="slide-head"><p class="slide-title">${slideText('Hypotheses')}</p></div>
       <div class="hyp-list">${d.items.map(([n, item]) => hypothesisItem(n, item)).join('')}</div>`,
   },
   {
@@ -571,7 +608,7 @@ const TEMPLATES = [
     },
     render: (d) => `
       ${bgShapes()}
-      <div class="slide-head"><p class="slide-title">Research Questions</p></div>
+      <div class="slide-head"><p class="slide-title">${slideText('Research Questions')}</p></div>
       <div class="rq-card">
         <ul class="rich rq-list">${d.lines.map((line) => `<li>${line}</li>`).join('')}</ul>
       </div>`,
@@ -594,7 +631,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="slide-head">
-        <p class="slide-title">Rainbow Sheet</p>
+        <p class="slide-title">${slideText('Rainbow Sheet')}</p>
         ${statusLegend('rainbow')}
       </div>
       <div class="rb-sheets">${d.fragments.map((f) => rbSheet(f.sheet, f.tasks)).join('')}</div>`,
@@ -627,7 +664,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="slide-head">
-        <p class="slide-title">Task Results</p>
+        <p class="slide-title">${slideText('Task Results')}</p>
         ${statusLegend('task-results')}
       </div>
       <div class="tr-area">
@@ -658,7 +695,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="slide-head">
-        <p class="slide-title">Detailed Information</p>
+        <p class="slide-title">${slideText('Detailed Information')}</p>
         ${statusLegend('task-results')}
       </div>
       <div class="di-list${diWide(d) ? ' wide' : ''}">
@@ -698,12 +735,12 @@ const TEMPLATES = [
     split: paginateSummary,
     render: (d) => `
       ${bgShapes()}
-      <div class="slide-head"><p class="slide-title">Summary</p></div>
+      <div class="slide-head"><p class="slide-title">${slideText('Summary')}</p></div>
       <div class="sm-area">
         ${d.columns.map((c) => `
           <div class="sm-col">
             ${c.first || c.lines.length ? `
-              <div class="sm-head"><img src="${c.icon}" alt=""><span>${c.title}</span></div>
+              <div class="sm-head"><img src="${c.icon}" alt=""><span>${slideText(c.title)}</span></div>
               <ul class="rich">${c.lines.map((line) => `<li>${line}</li>`).join('')}</ul>` : ''}
           </div>`).join('')}
       </div>`,
@@ -719,7 +756,7 @@ const TEMPLATES = [
     render: (d) => `
       ${bgShapes()}
       <div class="slide-head">
-        <p class="slide-title">Hypotheses Results</p>
+        <p class="slide-title">${slideText('Hypotheses Results')}</p>
         ${statusLegend('task-results', HYPOTHESIS_RESULTS)}
       </div>
       <div class="hyp-list">
@@ -737,7 +774,7 @@ const TEMPLATES = [
     render: () => `
       <div class="slide-panel">
         ${coverFrame()}
-        <p class="thanks">Thank You!</p>
+        <p class="thanks">${slideText('Thank You!')}</p>
       </div>`,
   },
 ];

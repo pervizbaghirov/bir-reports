@@ -47,9 +47,9 @@ const BASE_TEMPLATES = TEMPLATES.filter((t) => t.base);
 // Closest to the end first, so each later one is counted including those already placed.
 const TAIL_TEMPLATES = TEMPLATES.filter((t) => t.fromEnd).sort((a, b) => a.fromEnd - b.fromEnd);
 
-const sourcePage = (page) => state.pages.find((p) => p.tpl === TEMPLATE_BY_ID[page.tpl].linkedTo);
+const sourcePage = (page, pages = state.pages) => pages.find((p) => p.tpl === TEMPLATE_BY_ID[page.tpl].linkedTo);
 // A linked page shows its source page's data; every other page its own.
-const pageData = (page) => (isLinked(page) ? sourcePage(page).data : page.data);
+const pageData = (page, pages = state.pages) => (isLinked(page) ? sourcePage(page, pages).data : page.data);
 
 // Keeps the fixed order whatever was added or deleted: the protected pages in TEMPLATES order, then
 // pinned pages, then the optional pages as the user arranged them, then the tail pages at their
@@ -124,13 +124,13 @@ const coverTitle = () => (state.pages.find((p) => p.tpl === 'cover')?.data.title
 // A page can render as several slides when its template splits overflowing content (e.g. hypotheses).
 const slidesOf = (template, data) => (template.split ? template.split(data) : [data]);
 
-function pageHtml(page) {
+function pageHtml(page, pages = state.pages) {
   const t = TEMPLATE_BY_ID[page.tpl];
-  return slidesOf(t, pageData(page)).map((data) => `<div class="page" data-id="${page.id}">${t.render(data)}</div>`).join('');
+  return slidesOf(t, pageData(page, pages)).map((data) => `<div class="page" data-id="${page.id}">${t.render(data)}</div>`).join('');
 }
 
 function renderPreview() {
-  $('#preview').innerHTML = state.pages.map(pageHtml).join('');
+  $('#preview').innerHTML = state.pages.map((page) => pageHtml(page)).join('');
   $$('#preview .page').forEach((el) => el.classList.toggle('selected', el.dataset.id === state.selected));
   fitText($('#preview'));
 }
@@ -1337,23 +1337,99 @@ $('#btnPdf').addEventListener('click', () => {
 
   const input = $('#reportName');
   input.value = state.reportName || coverTitle();
+  $('#pdfVersions').classList.remove('invalid');
+  renderTranslationSteps();
   openModal('#pdfModal');
   input.select();
 });
 
-// The PDF is built in the browser and saved straight away (see pdf.js), named after the report.
+// Claude's pasted replies, kept while the page is open so closing the dialog loses nothing.
+const translationReplies = { en: '', az: '' };
+const chosenVersions = () => $$('#pdfVersions input:checked').map((box) => box.value);
+
+// One step per translated version: copy the request for Claude, paste the reply back.
+function renderTranslationSteps() {
+  $('#translationSteps').innerHTML = chosenVersions().filter((v) => TRANSLATIONS[v]).map((lang) => `
+    <div class="translation-step">
+      <div class="field-head">
+        <label for="reply-${lang}">${TRANSLATIONS[lang].name} translation</label>
+        <button type="button" class="btn secondary" data-copy="${lang}">Copy text</button>
+      </div>
+      <ol>
+        <li>Copy the text and paste it into a Claude chat.</li>
+        <li>Paste Claude’s whole reply below.</li>
+      </ol>
+      <div class="field">
+        <textarea id="reply-${lang}" data-lang="${lang}" placeholder="Paste Claude’s reply here…"></textarea>
+        <p class="error-text"></p>
+      </div>
+    </div>`).join('');
+  $$('#translationSteps textarea').forEach((area) => { area.value = translationReplies[area.dataset.lang]; });
+}
+
+$('#pdfVersions').addEventListener('change', () => {
+  $('#pdfVersions').classList.remove('invalid');
+  renderTranslationSteps();
+});
+
+$('#translationSteps').addEventListener('input', (e) => {
+  translationReplies[e.target.dataset.lang] = e.target.value;
+  e.target.closest('.field').classList.remove('invalid');
+});
+
+$('#translationSteps').addEventListener('click', async (e) => {
+  const lang = e.target.closest('[data-copy]')?.dataset.copy;
+  if (!lang) return;
+  try {
+    await navigator.clipboard.writeText(translationRequest(lang, state.pages));
+    showToast('Copied. Paste it into a Claude chat.');
+  } catch {
+    showToast('The text could not be copied. Please try again.', 4000);
+  }
+});
+
+// Checks the chosen versions; returns [{ fileName, options }] for each PDF, or null (errors shown).
+function pdfVersions(name) {
+  const chosen = chosenVersions();
+  if (!chosen.length) {
+    $('#pdfVersions').classList.add('invalid');
+    return null;
+  }
+  let valid = true;
+  const versions = chosen.map((version) => {
+    if (version === 'original') return { fileName: name, options: {} };
+    try {
+      const translated = parseTranslation(translationReplies[version], state.pages);
+      const pages = translatedPages(state.pages, translated);
+      return { fileName: name + TRANSLATIONS[version].fileSuffix, options: { pages, language: version } };
+    } catch (err) {
+      const field = $(`#reply-${version}`).closest('.field');
+      $('.error-text', field).textContent = translationReplies[version].trim() ? err.message : 'Paste Claude’s reply here.';
+      field.classList.add('invalid');
+      valid = false;
+      return null;
+    }
+  });
+  return valid ? versions : null;
+}
+
+// Each chosen version is built in the browser and saved straight away (see pdf.js), named after the report.
 $('#pdfForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   state.reportName = $('#reportName').value.trim();
   save();
+  const versions = pdfVersions(state.reportName);
+  if (!versions) return;
   closeModals();
 
   const button = $('#btnPdf');
   button.disabled = true;
-  showToast('Preparing the PDF…', 120000);
   try {
-    await downloadPdf(state.reportName);
-    showToast('The PDF has been downloaded.');
+    for (const [i, { fileName, options }] of versions.entries()) {
+      showToast(versions.length > 1 ? `Preparing PDF ${i + 1} of ${versions.length}…` : 'Preparing the PDF…', 120000);
+      await downloadPdf(fileName, options);
+    }
+    showToast(versions.length > 1 ? 'The PDFs have been downloaded.' : 'The PDF has been downloaded.');
   } catch (err) {
     console.error(err);
     showToast('The PDF could not be created. Please try again.', 4000);

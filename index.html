@@ -44,6 +44,14 @@
         <label for="reportName">Report name</label>
         <input type="text" id="reportName" required autocomplete="off">
       </div>
+      <fieldset class="field versions" id="pdfVersions">
+        <legend>Versions</legend>
+        <label class="check"><input type="checkbox" name="version" value="original" checked><span>As written</span></label>
+        <label class="check"><input type="checkbox" name="version" value="en"><span>Academic English</span></label>
+        <label class="check"><input type="checkbox" name="version" value="az"><span>Academic Azerbaijani</span></label>
+        <p class="error-text">Choose at least one version.</p>
+      </fieldset>
+      <div id="translationSteps"></div>
       <div class="modal-actions"><button class="btn" type="submit">Download</button></div>
     </form>
   </div>
@@ -68,6 +76,7 @@
 
   <script src="js/templates.js"></script>
   <script src="js/notify.js"></script>
+  <script src="js/translate.js"></script>
   <script src="js/pdf.js"></script>
   <script src="js/app.js"></script>
 </body>
