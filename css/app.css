@@ -238,8 +238,6 @@ svg { width: 14px; height: 14px; }
 .modal-text b { color: var(--black); font-weight: 600; }
 .notice { margin: -8px 0 16px; padding: 10px 12px; border-radius: 8px; background: var(--g100); line-height: 1.45; }
 .editor .notice { margin: 0 0 14px; } /* same rhythm as the fields */
-.error { margin: -4px 0 16px; color: #b91c1c; font-size: 12px; }
-.btn:disabled { opacity: .5; cursor: wait; }
 
 .tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .tpl-card { padding: 8px; border: 1px solid var(--g200); border-radius: 10px; background: var(--white); text-align: left; }

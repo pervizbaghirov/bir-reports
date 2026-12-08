@@ -1273,7 +1273,7 @@ function insertIndexAfter(i) {
 
 let pendingAction = null;
 
-// notify: { pageName } when a protected page is deleted (the manager is told), otherwise null.
+// notify: { pageName, pageNo, reportName } when a protected page is deleted (the manager is emailed), otherwise null.
 function confirmAction({ title, text, submitLabel, notify, apply }) {
   pendingAction = { notify, apply };
   $('#confirmTitle').textContent = title;
@@ -1282,31 +1282,22 @@ function confirmAction({ title, text, submitLabel, notify, apply }) {
   $('#lockedFields').hidden = !notify;
   $('#userName').required = !!notify;
   $('#userName').value = '';
-  $('#confirmError').hidden = true;
 
   openModal('#confirmModal');
   (notify ? $('#userName') : $('#confirmSubmit')).focus();
 }
 
-$('#confirmForm').addEventListener('submit', async (e) => {
+// The page is deleted right away; the manager's email is for information only and is sent in
+// the background, so a failed email never blocks the deletion.
+$('#confirmForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const { notify, apply } = pendingAction;
 
   if (notify) {
-    const submit = $('#confirmSubmit');
-    submit.disabled = true;
-    try {
-      await notifyManager({ userName: $('#userName').value.trim(), ...notify });
-    } catch (err) {
+    notifyManager({ userName: $('#userName').value.trim(), ...notify }).catch((err) => {
       console.error(err);
-      $('#confirmError').textContent = err.needsActivation
-        ? 'Notifications are not active yet: an activation link was sent to the manager\'s email. Try again once it is confirmed.'
-        : 'The notification could not be sent, so nothing was changed. Please try again.';
-      $('#confirmError').hidden = false;
-      return;
-    } finally {
-      submit.disabled = false;
-    }
+      showToast('The page was deleted, but the email to your manager could not be sent.', 4000);
+    });
   }
 
   apply();
@@ -1324,7 +1315,7 @@ function requestDelete(id) {
     title: 'Delete page',
     text: `<b>${i + 1}. ${escapeHtml(pageLabel(page))}</b> will be deleted${linked.map((p) => `, together with <b>${escapeHtml(pageLabel(p))}</b>`).join('')}. This cannot be undone.`,
     submitLabel: 'Delete',
-    notify: isProtected(page) ? { pageName: pageLabel(page) } : null,
+    notify: isProtected(page) ? { pageName: pageLabel(page), pageNo: i + 1, reportName: coverTitle() } : null,
     apply: () => {
       state.pages.splice(indexOf(id), 1);
       if (state.selected === id) state.selected = state.pages[Math.max(0, i - 1)]?.id;
