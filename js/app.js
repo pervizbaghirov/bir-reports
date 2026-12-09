@@ -178,8 +178,42 @@ function renderPreview() {
   fitText($('#preview'));
 }
 
-// Shrinks [data-fit] text 1px at a time from its designed size until it fits on one line.
+// Shrinks [data-fit] text 1px at a time from its designed size until it fits on one line, and cuts
+// [data-clamp] text that is taller than its box (see clampText).
 function fitText(root) {
+  $$('[data-clamp]', root).forEach(clampText);
+  // [data-ellipsis]: one line that ends with "…" where it runs out of room (drawn into the text itself,
+  // so the PDF shows it too).
+  $$('[data-ellipsis]', root).forEach((el) => {
+    if (el.scrollWidth <= el.clientWidth) return;
+    let text = el.textContent;
+    while (text.length > 1 && el.scrollWidth > el.clientWidth) {
+      text = text.slice(0, -1);
+      el.textContent = `${text.trimEnd()}…`;
+    }
+  });
+  // [data-fit-lines="n"]: wraps onto at most n lines, shrinking 1px at a time down to data-fit-min.
+  // Words are not split while shrinking can make them fit; at the smallest size a too long word is.
+  $$('[data-fit-lines]', root).forEach((el) => {
+    el.style.fontSize = '';
+    el.style.overflowWrap = '';
+    el.style.maxHeight = '';
+    const lines = Number(el.dataset.fitLines);
+    const min = Number(el.dataset.fitMin) || 0;
+    let size = parseFloat(getComputedStyle(el).fontSize);
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight) / size;
+    const tooBig = () => el.scrollHeight > size * lineHeight * lines + 1 || el.scrollWidth > el.clientWidth;
+    while (tooBig() && size > min) {
+      size -= 1;
+      el.style.fontSize = `${size}px`;
+    }
+    if (el.scrollWidth > el.clientWidth) el.style.overflowWrap = 'anywhere';
+    // Still too long at the smallest size: the lines that fit, ending with "…".
+    if (el.scrollHeight > size * lineHeight * lines + 1) {
+      el.style.maxHeight = `${size * lineHeight * lines}px`;
+      clampText(el);
+    }
+  });
   $$('[data-fit]', root).forEach((el) => {
     el.style.fontSize = '';
     const min = Number(el.dataset.fitMin) || 0;
@@ -191,6 +225,32 @@ function fitText(root) {
   });
 }
 document.fonts.ready.then(() => render()); // text fitting and measuring need the real font
+
+// Text taller than its box (max-height) loses words from the end until it fits, and ends with "…".
+function clampText(el) {
+  if (el.scrollHeight <= el.clientHeight + 1) return;
+  const texts = () => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const list = [];
+    while (walker.nextNode()) list.push(walker.currentNode);
+    return list.filter((t) => t.textContent.trim());
+  };
+  for (let guard = 0; el.scrollHeight > el.clientHeight + 1 && guard < 3000; guard += 1) {
+    const last = texts().at(-1);
+    if (!last) break;
+    const words = last.textContent.replace(/…$/, '').trimEnd().split(/\s+/);
+    if (words.length > 1) {
+      last.textContent = `${words.slice(0, -1).join(' ')}…`;
+    } else {
+      // The last word goes, with the paragraph or bullet it leaves empty.
+      let node = last;
+      while (node.parentNode !== el && node.parentNode.textContent.trim() === node.textContent.trim()) node = node.parentNode;
+      node.parentNode.removeChild(node);
+    }
+  }
+  const end = texts().at(-1);
+  if (end && !end.textContent.endsWith('…')) end.textContent = `${end.textContent.trimEnd()}…`;
+}
 
 function renderList() {
   $('#pageList').innerHTML = state.pages.map((p, i) => {
@@ -271,7 +331,11 @@ const linkError = (field, link) => {
 
 // Every field is required unless switched off with its show/hide toggle, and must fit its limits.
 // A links field may be empty; each link it has must be complete.
-function fieldError(field, data) {
+// A field whose slide box depends on the page (`fit` as a function of the data) with that box worked out.
+const resolveField = (field, data) => (typeof field.fit === 'function' ? { ...field, fit: field.fit(data) } : field);
+
+function fieldError(fieldDef, data) {
+  const field = resolveField(fieldDef, data);
   if (!isShown(data, field) || field.type === 'legend') return '';
   const value = data[field.key];
   if (field.type === 'links') {
@@ -288,6 +352,21 @@ function fieldError(field, data) {
     };
     return value.map(flowError).find(Boolean) || '';
   }
+  if (field.type === 'table') {
+    if (value.length < field.min) return `Add at least ${field.min} ${rowNoun(field, field.min)}`;
+    const columns = tableColumns(field, data);
+    for (let i = 0; i < value.length; i += 1) {
+      const prefix = value.length > 1 ? `${field.rowLabel} ${i + 1}: ` : '';
+      for (const col of columns) {
+        const cell = value[i][col.key];
+        if (col.type === 'text' && !col.optional && !String(cell ?? '').trim()) return sentence(`${prefix}fill in the ${col.label.toLowerCase()}`);
+        if (col.type === 'text' && col.max && String(cell ?? '').length > col.max) return sentence(`${prefix}the ${col.label.toLowerCase()} can be at most ${col.max} characters`);
+        if (col.type === 'number' && !(cell !== '' && Number(cell) >= 0 && Number(cell) <= 100)) return sentence(`${prefix}enter a percentage from 0 to 100 for ${col.label}`);
+      }
+    }
+    if (field.positive && !value.some((row) => Number(row.value) > 0)) return 'At least one value must be more than 0';
+    return '';
+  }
   if (field.type === 'screens') {
     const count = value.filter(screenById).length;
     if (count < field.min) return `Choose 1 to ${field.max} screens`;
@@ -297,7 +376,7 @@ function fieldError(field, data) {
   }
   if (field.type === 'richtext') {
     if (richTextIsEmpty(value)) return 'This field is required';
-    if (richTextUsage(field, value) > 1) {
+    if (richTextUsage(field, value) > 1 && !field.clip) {
       return field.paged ? `One ${field.countLabel[0]} is too long for a slide` : 'The text does not fit in the card';
     }
     return '';
@@ -436,13 +515,18 @@ const counterText = (field, value) => {
     const count = richTextLines(value).length;
     return `${count} ${field.countLabel[count === 1 ? 0 : 1]}`;
   }
-  if (field.type === 'richtext') return `${Math.round(richTextUsage(field, value) * 100)}% of space used`;
+  if (field.type === 'richtext') {
+    const used = richTextUsage(field, value);
+    if (field.clip && used > 1) return 'Too long: the slide shows the start, ending with …';
+    return `${Math.round(used * 100)}% of space used`;
+  }
   if (field.type === 'screens' && field.max === Infinity) return `${value.length} screen${value.length === 1 ? '' : 's'}`;
-  return `${['links', 'prototype', 'screens'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
+  return `${['links', 'prototype', 'screens', 'table'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
 };
 
-function createField(field, page, update) {
+function createField(fieldDef, page, update) {
   const { data } = page;
+  const field = resolveField(fieldDef, data);
   const shown = isShown(data, field);
   if ((field.addable || field.removable) && !shown) return createAddButton(field, page, update);
   if (field.type === 'legend') return createLegendField(field, data, update);
@@ -472,6 +556,11 @@ function createField(field, page, update) {
       update(field.key, value, structural);
       if (!structural) refresh();
     }, () => data[field.key]);
+  } else if (field.type === 'table') {
+    input = createTableInput(field, data, (value, structural) => {
+      update(field.key, value, structural);
+      if (!structural) refresh();
+    });
   } else if (field.type === 'screens') {
     // A quiet change (typing a note) redraws the slides but not the form.
     input = createScreensInput(field, data, (changes, quiet = false) => {
@@ -500,7 +589,12 @@ function createField(field, page, update) {
     input.disabled = !shown;
   }
 
-  if (field.toggle || field.addable) {
+  if (field.toggle && field.type === 'richtext') {
+    // A rich text box has its own toolbar: its show/hide switch sits at the toolbar's right end.
+    $('.rt-toolbar', input).insertAdjacentHTML('beforeend', `<button type="button" class="rt-toggle" title="${shown ? 'Hide on the slide' : 'Show on the slide'}">${shown ? ICONS.eye : ICONS.eyeOff}</button>`);
+    $('.rt-toggle', input).addEventListener('click', () => update(`${field.key}Visible`, !shown, true));
+    wrap.append(input);
+  } else if (field.toggle || field.addable) {
     const box = document.createElement('div');
     box.className = 'input-toggle';
     box.innerHTML = field.addable
@@ -1163,6 +1257,76 @@ function createImageInput(field, value, onChange) {
   el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
   el.addEventListener('dragleave', () => el.classList.remove('over'));
   el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); readFile(e.dataTransfer.files[0]); });
+  return el;
+}
+
+/* ---------- Table (chart data) ---------- */
+
+// Rows of inputs under column headings, a grip to reorder them (the chart follows the order), a delete
+// icon per row and "+ Add …". Numbers are stored as
+// numbers ('' while empty). A field with `rerender` redraws the form when a cell is left, so tables
+// that take their columns from it (e.g. series names) follow.
+const rowNoun = (field, n) => (n === 1 ? field.rowLabel : field.rowPlural || `${field.rowLabel}s`).toLowerCase();
+
+function createTableInput(field, data, onChange) {
+  const rows = data[field.key];
+  const columns = tableColumns(field, data);
+  const el = document.createElement('div');
+  el.className = 'tbl';
+  const movable = rows.length > 1;
+  const grip = movable ? `<span class="list-handle tbl-grip" title="Drag to reorder">${ICONS.grip}</span>` : '';
+  // Like the other lists, rows that cannot be removed (at the minimum) show no delete icon, and their
+  // inputs take its room.
+  const removable = rows.length > field.min;
+  const remove = removable ? `<button type="button" class="icon-btn" title="Remove ${field.rowLabel.toLowerCase()}">${ICONS.trash}</button>` : '';
+  const cell = (c) => `<input data-col="${c.key}" aria-label="${escapeHtml(c.label)}"${c.type === 'number' ? ' type="number" min="0" max="100" step="any" inputmode="decimal"' : ''}${c.max ? ` maxlength="${c.max}"` : ''} placeholder="${escapeHtml(c.placeholder || (c.type === 'number' ? '0' : ''))}">`;
+  const more = rows.length < field.max
+    ? `<button type="button" class="add-link">+ Add ${field.rowLabel.toLowerCase()}</button>`
+    : `<div class="limit-note">Limit reached: ${field.max} ${rowNoun(field, field.max)}</div>`;
+  if (field.cards) {
+    // Many columns: each row is a card, its first column on top and the others wrapping below it,
+    // each under its own heading.
+    const [first, ...rest] = columns;
+    el.innerHTML = `
+      ${rows.map((_, i) => `
+        <div class="tbl-card" data-row="${i}">
+          <div class="tbl-card-head">${grip}${cell(first)}${remove}</div>
+          <div class="tbl-card-values">
+            ${rest.map((c) => `<label><span title="${escapeHtml(c.label)}">${escapeHtml(c.label)}</span>${cell(c)}</label>`).join('')}
+          </div>
+        </div>`).join('')}
+      ${more}`;
+  } else {
+    el.style.setProperty('--cols', `${movable ? '18px ' : ''}${columns.map((c) => (c.type === 'number' ? '76px' : 'minmax(0, 1fr)')).join(' ')}${removable ? ' 24px' : ''}`);
+    el.innerHTML = `
+      <div class="tbl-row tbl-head">${movable ? '<span></span>' : ''}${columns.map((c) => `<span title="${escapeHtml(c.label)}">${escapeHtml(c.label)}</span>`).join('')}${removable ? '<span></span>' : ''}</div>
+      ${rows.map((_, i) => `<div class="tbl-row" data-row="${i}">${grip}${columns.map(cell).join('')}${remove}</div>`).join('')}
+      ${more}`;
+  }
+
+  $$('[data-row]', el).forEach((rowEl) => {
+    const row = rows[Number(rowEl.dataset.row)];
+    $$('[data-col]', rowEl).forEach((input) => {
+      const col = columns.find((c) => c.key === input.dataset.col);
+      input.value = row[col.key] ?? '';
+      input.addEventListener('input', () => {
+        // Values are percentages: anything above 100 becomes 100, below 0 becomes 0.
+        if (col.type === 'number' && input.value !== '' && (Number(input.value) > 100 || Number(input.value) < 0)) {
+          input.value = Math.min(100, Math.max(0, Number(input.value)));
+        }
+        row[col.key] = col.type === 'number' ? (input.value === '' ? '' : Number(input.value)) : input.value;
+        onChange(rows);
+      });
+      if (field.rerender) input.addEventListener('change', () => onChange(rows, true));
+    });
+    $('.icon-btn[title^="Remove"]', rowEl)?.addEventListener('click', () => onChange(rows.filter((r) => r !== row), true));
+  });
+  if (movable) enableDragReorder($$('[data-row]', el), (from, to) => { moveItem(rows, from, to); onChange(rows, true); });
+  $('.add-link', el)?.addEventListener('click', () => {
+    const blank = Object.fromEntries(columns.map((c) => [c.key, '']));
+    onChange([...rows, blank], true);
+    $$(`#editor .tbl [data-row="${rows.length}"] input`).at(0)?.focus();
+  });
   return el;
 }
 

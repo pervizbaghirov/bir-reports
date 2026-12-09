@@ -595,6 +595,203 @@ const screensHtml = (data, field, screens = chosenScreens(data, field)) => {
     + (field.notes ? notesHtml(data, screens, places, field.box) : '');
 };
 
+
+/* ---------- Charts (optional pages): pie, donut, grouped bars ---------- */
+
+// Chart colors, in order (the first series or slice gets the first).
+const CHART_COLORS = ['#EDA9B7', '#46699E', '#F8DCA8', '#E3E3E3', '#8FB0D9', '#C9879A', '#7FB7A8', '#F2B999', '#2F4A73', '#B7A9D6'];
+const num = (v) => (Number.isFinite(Number(v)) && v !== '' ? Math.min(100, Number(v)) : 0); // percentages, 0 to 100
+const fmt = (v) => `${escapeHtml(String(num(v)))}%`; // every chart value is a percentage
+const tableColumns = (field, data) => (typeof field.columns === 'function' ? field.columns(data) : field.columns);
+
+// Headline, then a subtitle and descriptions beside the chart (both can be hidden). Everything below
+// the headline starts 50px under it and stops 50px above the slide's bottom edge.
+const CH_TOP = 50 + 44 * 1.45 + 50; // headline top + its line height + 50px
+const CH_BOTTOM = 1080 - 50;
+const CH_SUBTITLE = 52 + 20; // subtitle line and the gap under it
+const CH_SIDE = { width: 700, height: CH_BOTTOM - CH_TOP };
+// side: { width, height } of the subtitle and descriptions, or a function of the page data.
+const chartTextFields = (side = CH_SIDE) => [
+  { key: 'title', label: 'Headline', type: 'text', placeholder: 'Enter the headline' },
+  { key: 'subtitle', label: 'Subtitle', type: 'text', max: 40, toggle: true, placeholder: 'Enter the subtitle', default: '' },
+  {
+    // Text that no longer fits (e.g. after adding slices) is cut on the slide and ends with "…".
+    key: 'notes', label: 'Descriptions', type: 'richtext', toggle: true, clip: true, default: '',
+    placeholder: 'Write the descriptions…',
+    fit: typeof side === 'function'
+      ? (data) => ({ className: 'rich ch-notes', width: side(data).width, height: side(data).height - CH_SUBTITLE })
+      : { className: 'rich ch-notes', width: side.width, height: side.height - CH_SUBTITLE },
+  },
+];
+const chartHead = (d) => `${bgShapes()}<div class="slide-head"><p class="slide-title">${escapeHtml(d.title)}</p></div>`;
+const chartSide = (d, { x, y, width }) => {
+  const subtitle = isShown(d, { key: 'subtitle' }) && d.subtitle;
+  const notesHeight = CH_BOTTOM - y - (subtitle ? CH_SUBTITLE : 0);
+  return `
+  <div class="ch-side" style="left:${x}px; top:${y}px; width:${width}px">
+    ${subtitle ? `<p class="ch-subtitle">${escapeHtml(d.subtitle)}</p>` : ''}
+    ${isShown(d, { key: 'notes' }) ? `<div class="rich ch-notes" data-clamp style="max-height:${notesHeight}px">${sanitizeRichText(d.notes)}</div>` : ''}
+  </div>`;
+};
+
+// Legend: a color swatch, a dash and the name, one per line (a name never wraps).
+// More than 6 names get smaller swatches and gaps, so up to 10 still leave room below.
+const LEGEND = { row: 52, gap: 20, width: 560, compact: { row: 40, gap: 12 } };
+const legendSize = (n) => (n > 6 ? LEGEND.compact : LEGEND);
+const legendHeight = (n) => n * legendSize(n).row + Math.max(0, n - 1) * legendSize(n).gap;
+const chartLegend = (items, { x, y }) => `
+  <div class="ch-legend${items.length > 6 ? ' compact' : ''}" style="left:${x}px; top:${y}px; width:${LEGEND.width}px">
+    ${items.map((it) => `<div class="ch-legend-item"><i style="background:${it.color}"></i><span data-ellipsis>– ${escapeHtml(it.label)}</span></div>`).join('')}
+  </div>`;
+
+/* Pie and donut: slices from the top, clockwise. Each slice has a line from its edge to its value
+   beside the chart; values on one side are kept apart. */
+const PIE = { cx: 1250, cy: (CH_TOP + CH_BOTTOM) / 2, r: 260, hole: 0.55, reach: 260, minGap: 54 };
+
+function pieChart(d, { donut = false } = {}) {
+  const slices = d.slices.map((s, i) => ({ ...s, v: Math.max(0, num(s.value)), color: CHART_COLORS[i % CHART_COLORS.length] }));
+  const total = slices.reduce((sum, s) => sum + s.v, 0);
+  const { cx, cy, r } = PIE;
+  const inner = donut ? r * PIE.hole : 0;
+  const pt = (a, rad) => [cx + rad * Math.cos(a), cy + rad * Math.sin(a)];
+  let angle = -Math.PI / 2;
+  const parts = [];
+  const labels = [];
+  slices.forEach((s) => {
+    if (!total || !s.v) return;
+    const sweep = (s.v / total) * Math.PI * 2;
+    const a0 = angle;
+    const a1 = angle + sweep;
+    angle = a1;
+    const large = sweep > Math.PI ? 1 : 0;
+    if (sweep >= Math.PI * 2 - 1e-6) {
+      parts.push(donut
+        ? `<circle cx="${cx}" cy="${cy}" r="${(r + inner) / 2}" fill="none" stroke="${s.color}" stroke-width="${r - inner}"/>`
+        : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${s.color}"/>`);
+    } else {
+      const [x0, y0] = pt(a0, r);
+      const [x1, y1] = pt(a1, r);
+      parts.push(donut
+        ? (() => {
+          const [ix1, iy1] = pt(a1, inner);
+          const [ix0, iy0] = pt(a0, inner);
+          return `<path d="M${x0} ${y0} A${r} ${r} 0 ${large} 1 ${x1} ${y1} L${ix1} ${iy1} A${inner} ${inner} 0 ${large} 0 ${ix0} ${iy0} Z" fill="${s.color}"/>`;
+        })()
+        : `<path d="M${cx} ${cy} L${x0} ${y0} A${r} ${r} 0 ${large} 1 ${x1} ${y1} Z" fill="${s.color}"/>`);
+    }
+    const mid = (a0 + a1) / 2;
+    const [px, py] = pt(mid, r);
+    labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, px, py, y: py, color: s.color, text: fmt(s.value) });
+  });
+  // Captions on each side, top to bottom, at least minGap apart.
+  [1, -1].forEach((side) => {
+    const list = labels.filter((l) => l.side === side).sort((a, b) => a.y - b.y);
+    list.forEach((l, i) => { if (i && l.y - list[i - 1].y < PIE.minGap) l.y = list[i - 1].y + PIE.minGap; });
+  });
+  const lines = labels.map((l) => {
+    const end = cx + l.side * (r + PIE.reach);
+    const bend = l.px + l.side * 24;
+    return `<path d="M${l.px} ${l.py} L${bend} ${l.y} H${end}" stroke="${l.color}" class="ch-leader"/>
+      <text x="${end}" y="${l.y - 12}" text-anchor="${l.side > 0 ? 'end' : 'start'}">${l.text}</text>`;
+  });
+  return `
+    <svg class="ch-svg" viewBox="0 0 1920 1080" style="width:1920px; height:1080px">
+      ${parts.join('')}${lines.join('')}
+    </svg>
+    ${donut && isShown(d, { key: 'center' }) && d.center?.trim() ? `
+      <div class="ch-center" style="left:${cx - inner}px; top:${cy - inner}px; width:${inner * 2}px; height:${inner * 2}px">
+        <p data-fit-lines="3" data-fit-min="12" style="width:${inner * 1.5}px">${escapeHtml(d.center)}</p>
+      </div>` : ''}`;
+}
+
+const sliceColumns = [
+  { key: 'label', label: 'Legend', type: 'text', max: 28, placeholder: 'Name' }, // what fits on one legend line
+  { key: 'value', label: 'Value, %', type: 'number' },
+];
+const sliceField = (defaults) => ({
+  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: 10, columns: sliceColumns, positive: true,
+  hint: 'Values are percentages; each is written beside its slice.', default: defaults,
+});
+// Pie pages: the subtitle and descriptions start 40px under the legend, so their room depends on the slices.
+const pieSide = (data) => {
+  const y = CH_TOP + legendHeight((data.slices || []).length) + 40;
+  return { y, width: LEGEND.width, height: CH_BOTTOM - y };
+};
+const pieRender = (donut) => (d) => `
+  ${chartHead(d)}
+  ${chartLegend(d.slices.map((s, i) => ({ label: s.label, color: CHART_COLORS[i % CHART_COLORS.length] })), { x: 50, y: CH_TOP })}
+  ${chartSide(d, { x: 50, y: pieSide(d).y, width: LEGEND.width })}
+  ${pieChart(d, { donut })}`;
+
+/* Grouped bars: one group per category, one bar per series, with a value axis on the left and the
+   series legend below. The axis runs from 0 to a round number above the largest value. */
+const GB = { x: 200, top: CH_TOP + 20, ticks: 5, bar: 44, minPlot: 600, sideGap: 60, legendItem: 280, legendRow: 34, legendGap: 14, legendColGap: 48 };
+// Room under the axis: the group names, then the legend, wrapping onto more rows within the chart's width.
+const gbLegendHeight = (n, width) => {
+  const perRow = Math.max(1, Math.floor((width + GB.legendColGap) / (GB.legendItem + GB.legendColGap)));
+  const rows = Math.ceil(n / perRow);
+  return rows * GB.legendRow + (rows - 1) * GB.legendGap;
+};
+
+// Whether the subtitle or descriptions are on the slide.
+const chartSideShown = (d) => !!((isShown(d, { key: 'subtitle' }) && d.subtitle?.trim())
+  || (isShown(d, { key: 'notes' }) && !richTextIsEmpty(d.notes)));
+
+/* Width of the grouped bars: the chart grows with its groups and series, up to two thirds of the
+   content width while the subtitle or descriptions are shown (they keep at least the last third),
+   or the full width when both are hidden. `withSide` assumes they are shown. */
+function gbLayout(d, withSide = chartSideShown(d)) {
+  const end = 50 + 1820;
+  const series = Math.max(1, (d.series || []).length);
+  const groups = Math.max(1, (d.categories || []).length);
+  const natural = GB.x + groups * (series * (GB.bar + 10) + 60);
+  const max = withSide ? 50 + (1820 * 2) / 3 : end;
+  const right = Math.min(max, Math.max(GB.x + GB.minPlot, natural));
+  const sideX = right + GB.sideGap;
+  return { right, sideX, sideWidth: end - sideX };
+}
+
+function niceMax(max) {
+  if (max <= 0) return 1;
+  const step = 10 ** Math.floor(Math.log10(max));
+  return [1, 2, 2.5, 5, 10].map((m) => m * step).find((m) => m >= max);
+}
+
+function groupedBars(d) {
+  const series = d.series.map((s, i) => ({ ...s, color: CHART_COLORS[i % CHART_COLORS.length] }));
+  const values = d.categories.flatMap((c) => series.map((_, k) => num(c[`v${k}`])));
+  const top = niceMax(Math.max(0, ...values));
+  const { x, ticks } = GB;
+  const { right } = gbLayout(d);
+  const bottom = CH_BOTTOM - gbLegendHeight(series.length, right - 50) - 70;
+  const height = bottom - GB.top;
+  const groupW = (right - x) / Math.max(1, d.categories.length);
+  const gap = series.length > 4 ? 3 : 10;
+  const bar = Math.min(GB.bar, (groupW * 0.85 - gap * (series.length - 1)) / series.length);
+  const groupInner = bar * series.length + gap * (series.length - 1);
+  const tickLabels = Array.from({ length: ticks }, (_, i) => {
+    const v = (top * (i + 1)) / ticks;
+    return `<p class="ch-tick" style="top:${bottom - (height * (i + 1)) / ticks - 16}px">${fmt(Math.round(v * 100) / 100)}</p>`;
+  });
+  const bars = d.categories.map((c, ci) => {
+    const gx = x + ci * groupW + (groupW - groupInner) / 2;
+    return series.map((s, k) => {
+      const h = (Math.max(0, num(c[`v${k}`])) / top) * height;
+      return `<div class="ch-bar" style="left:${gx + k * (bar + gap)}px; top:${bottom - h}px; width:${bar}px; height:${h}px; background:${s.color}"></div>`;
+    }).join('') + `<p class="ch-cat" data-ellipsis style="left:${x + ci * groupW}px; top:${bottom + 14}px; width:${groupW}px">${escapeHtml(c.label)}</p>`;
+  });
+  return `
+    <div class="ch-axis-y" style="left:${x}px; top:${GB.top - 20}px; height:${height + 20}px"></div>
+    <div class="ch-axis-x" style="left:${x - 40}px; top:${bottom}px; width:${right - x + 40}px"></div>
+    <div class="ch-ticks" style="width:${x - 50 - 16}px">${tickLabels.join('')}</div>
+    ${bars.join('')}
+    <div class="ch-legend row" style="left:50px; bottom:${1080 - CH_BOTTOM}px; width:${right - 50}px">
+      ${series.map((s) => `<div class="ch-legend-item"><i class="dot" style="background:${s.color}"></i><span data-ellipsis>– ${escapeHtml(s.name)}</span></div>`).join('')}
+    </div>`;
+}
+
+const sample = (labels, values) => labels.map((label, i) => ({ label, value: values[i] }));
+
 const newTaskInfo = () => ({ title: '', details: '', participants: null });
 
 // One task info, or a continuation of it: `head` = false leaves out the description and participants.
@@ -1035,6 +1232,44 @@ const TEMPLATES = [
         ${d.legend ? statusLegend('task-results') : ''}
       </div>
       <div class="wf-image">${screensHtml(d, DI2_SCREENS_FIELD)}</div>`,
+  },
+  {
+    id: 'chartPie',
+    name: 'Chart: Pie',
+    fields: [...chartTextFields(pieSide), sliceField(sample(['Text', 'Text', 'Text'], [45, 15, 40]))],
+    render: pieRender(false),
+  },
+  {
+    id: 'chartDonut',
+    name: 'Chart: Donut',
+    fields: [
+      ...chartTextFields(pieSide),
+      // Up to 3 lines in the hole: the font shrinks from 64px to 12px as the text grows, then it ends with "…".
+      { key: 'center', label: 'Center text', type: 'text', max: 40, toggle: true, placeholder: 'e.g. 100%', default: 'Text' },
+      sliceField(sample(['Text', 'Text', 'Text', 'Text'], [25, 10, 25, 40])),
+    ],
+    render: pieRender(true),
+  },
+  {
+    id: 'chartGroupedBars',
+    name: 'Chart: Grouped bars',
+    fields: [
+      ...chartTextFields((data) => ({ width: gbLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
+      {
+        key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, rerender: true,
+        columns: [{ key: 'name', label: 'Name (in the legend)', type: 'text', max: 15, placeholder: 'Name' }],
+        default: [{ name: 'Text' }, { name: 'Text' }, { name: 'Text' }],
+      },
+      {
+        key: 'categories', label: 'Groups', type: 'table', rowLabel: 'Group', min: 1, max: 6, cards: true,
+        columns: (data) => [
+          { key: 'label', label: 'Group', type: 'text', max: 12, placeholder: 'Name' },
+          ...(data.series || []).map((s, k) => ({ key: `v${k}`, label: s.name?.trim() || `Series ${k + 1}`, type: 'number' })),
+        ],
+        default: ['January', 'February', 'March', 'May', 'April'].map((label) => ({ label, v0: 90, v1: 60, v2: 30 })),
+      },
+    ],
+    render: (d) => `${chartHead(d)}${groupedBars(d)}${chartSideShown(d) ? chartSide(d, { x: gbLayout(d).sideX, y: CH_TOP, width: gbLayout(d).sideWidth }) : ''}`,
   },
   {
     id: 'summary',

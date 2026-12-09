@@ -363,3 +363,28 @@ svg { width: 14px; height: 14px; }
 .shot-note-num { width: 64px; flex: none; display: flex; flex-direction: column; gap: 4px; }
 .shot-note-num em { font-size: 11px; color: var(--g500); }
 .shot-note-num input { width: 100%; text-align: center; }
+
+/* Table (chart data): one grid row per item */
+.tbl { display: flex; flex-direction: column; gap: 6px; }
+.tbl-row { display: grid; grid-template-columns: var(--cols); gap: 6px; align-items: center; }
+.tbl-head span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; font-weight: 500; color: var(--g500); }
+.field .tbl-row input { height: 34px; padding: 0 8px; }
+.tbl-row input[type="number"] { text-align: right; }
+.rt-toolbar .rt-toggle { margin-left: auto; }
+.rt-toolbar .rt-toggle svg { width: 16px; height: 16px; }
+/* Hidden on the slide: the text is dimmed and locked; only the show switch stays usable */
+.field.off .rt-editor, .field.off .rt-toolbar [data-cmd] { opacity: .45; pointer-events: none; }
+.tbl-grip { margin: 0; padding: 2px 0; justify-content: center; }
+.tbl-grip svg { width: 14px; height: 14px; }
+.tbl-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--g200); border-radius: 10px; }
+.tbl-card-head { display: flex; gap: 6px; align-items: center; } /* the grip is missing when there is one group */
+.tbl-card-head input { flex: 1; min-width: 0; }
+.tbl-card-head .icon-btn { flex: none; }
+.tbl-card-values { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.tbl-card:has(.tbl-grip) .tbl-card-values { padding-left: 20px; } /* lined up with the name, after the grip */
+.tbl-card-values label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tbl-card-values span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--g500); }
+.field .tbl-card input { height: 34px; padding: 0 8px; }
+.field .tbl-card-values input { height: 28px; padding: 0 6px; font-size: 12px; }
+.tbl-card-values input::-webkit-inner-spin-button, .tbl-card-values input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.tbl-card input[type="number"] { text-align: right; }

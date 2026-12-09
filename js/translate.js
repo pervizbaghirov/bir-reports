@@ -26,6 +26,7 @@ function textLimit(field, path) {
   if (field.type === 'links' && last === 'title') return field.titleMax;
   if (field.type === 'prototype' && last === 'label') return field.labelMax;
   if (field.notes && path[0] === 'screenMarks' && last === 'text') return field.noteMax;
+  if (field.type === 'table') return tableColumns(field, {}).find((c) => c.key === last)?.max;
   if (field.type === 'rainbow') return { info: field.infoMax, text: field.taskMax }[last];
   return undefined;
 }
