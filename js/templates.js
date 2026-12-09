@@ -481,15 +481,23 @@ const DI_MAX_PARTICIPANTS = 20;
 const DI_TITLE_MAX_LINES = 2;
 const DI_WIDE_WIDTH = 1820; // content width when the image is removed
 
-const DI_SCREENS_BOX = { width: 901, height: 881, gap: 40 };
-
 // The screens can be removed (and added back); without them the task infos use the full page width.
+// `box`: the slot the screens are drawn in, and the gap between automatically placed screens.
 const DI_SCREENS_FIELD = {
-  key: 'screens', label: 'Screens', type: 'screens', max: 3, default: [],
+  key: 'screens', label: 'Screens', type: 'screens', min: 1, max: 3, default: [],
+  box: { width: 901, height: 881, gap: 40 },
   removable: true, addLabel: 'Add screens',
   hint: 'Choose 1 to 3 screens. Screens of the wireflows appear here; a screenshot is uploaded to the list first.',
 };
 const diWide = (data) => !isShown(data, DI_SCREENS_FIELD);
+
+// Type 2: any number of screens (none is fine), and marks can carry a numbered note.
+const DI2_SCREENS_FIELD = {
+  key: 'screens', label: 'Screens', type: 'screens', min: 0, max: Infinity, default: [],
+  box: { width: 1820, height: 926, gap: 60 },
+  notes: true, noteMax: 150,
+  hint: 'Optional. Screens of the wireflows appear here; a screenshot is uploaded to the list first.',
+};
 
 // Automatic places of the chosen screens: one row of equal height or one column of equal width,
 // whichever shows them larger, centered in the box.
@@ -511,27 +519,80 @@ function autoPlaces(screens, { width, height, gap }) {
   });
 }
 
-const chosenScreens = (data) => (data.screens || []).map((id) => screenById(id)).filter(Boolean).slice(0, DI_SCREENS_FIELD.max);
+const chosenScreens = (data, field) => (data.screens || []).map((id) => screenById(id)).filter(Boolean).slice(0, field.max);
 
 // Where each chosen screen is drawn: where it was placed by hand (`screenLayout`: id -> { x, y, w },
 // in slot px; a screen may stick out of the slot, the slot cuts it off), else its automatic place.
-function screenPlaces(data, screens) {
-  const auto = autoPlaces(screens, DI_SCREENS_BOX);
+function screenPlaces(data, screens, box) {
+  const auto = autoPlaces(screens, box);
   return screens.map((screen, i) => {
     const p = data.screenLayout?.[screen.id];
     return p ? { x: p.x, y: p.y, w: p.w, h: p.w * frameRatio(screen) } : auto[i];
   });
 }
 
-// Marks on a screen (`screenMarks`: id -> [{ status, x, y, w, h }], parts of the screen inside the
-// frame), outlined in the status colors of the legend.
+// The screen's inside (the part within the frame), where marks are measured.
+function screenInside(screen, p) {
+  const b = frameBorder(screen, p.w);
+  return { x: p.x + b, y: p.y + b, w: p.w - 2 * b, h: p.h - 2 * b };
+}
+
+// Marks on a screen (`screenMarks`: id -> [{ status, x, y, w, h, note? }], parts of the screen inside
+// the frame), outlined in the status colors of the legend.
+const markColor = (mark) => TASK_RESULT_COLORS[mark.status]?.color || '#000';
 const marksHtml = (marks = []) => marks.map((m, i) => `
   <div class="di-mark" data-mark="${i}" style="left:${m.x * 100}%; top:${m.y * 100}%; width:${m.w * 100}%; height:${m.h * 100}%;
-    border-color:${TASK_RESULT_COLORS[m.status]?.color || '#000'}"></div>`).join('');
+    border-color:${markColor(m)}"></div>`).join('');
 
-const screensHtml = (data, screens = chosenScreens(data)) => {
-  const places = screenPlaces(data, screens);
-  return screens.map((screen, i) => mockup(screen, places[i], marksHtml(data.screenMarks?.[screen.id]))).join('');
+/* Notes: a mark's note is a numbered box in the mark's color, anywhere in the slot (`note`:
+   { text, num?, x, y, w, h? } in slot px; the box grows past `h` when its text needs more room), joined to the mark by a line. The number is `num` when one was
+   typed, else it counts the notes: screens, then marks, in order. The line meets the box at its first
+   line of text. */
+const NOTE = { width: 380, minHeight: 56, anchor: 28, margin: 40 };
+
+// A new note's place: beside the screen, on the side of the slot the mark is nearer to.
+function newNotePlace(rect, box) {
+  const left = rect.x + rect.w / 2 < box.width / 2;
+  const y = Math.min(Math.max(0, rect.y + rect.h / 2 - NOTE.anchor), box.height - NOTE.anchor * 2);
+  return { x: left ? NOTE.margin : box.width - NOTE.margin - NOTE.width, y, w: NOTE.width };
+}
+
+// Marks of the drawn screens in slot px, with their screen and index.
+function placedMarks(data, screens, places) {
+  return screens.flatMap((screen, s) => {
+    const inside = screenInside(screen, places[s]);
+    return (data.screenMarks?.[screen.id] || []).map((m, i) => ({
+      id: screen.id, i, mark: m,
+      rect: { x: inside.x + m.x * inside.w, y: inside.y + m.y * inside.h, w: m.w * inside.w, h: m.h * inside.h },
+    }));
+  });
+}
+
+function notesHtml(data, screens, places, box) {
+  const noted = placedMarks(data, screens, places).filter((p) => p.mark.note?.text?.trim());
+  if (!noted.length) return '';
+  const lines = noted.map(({ mark, rect }) => {
+    const n = mark.note;
+    const toRight = n.x + n.w / 2 < rect.x + rect.w / 2; // the note is left of the mark
+    const sx = toRight ? n.x + n.w : n.x;
+    const sy = n.y + NOTE.anchor;
+    const ex = toRight ? rect.x : rect.x + rect.w;
+    const ey = rect.y + rect.h / 2;
+    const mid = (sx + ex) / 2;
+    return `<path d="M${sx} ${sy} H${mid} V${ey} H${ex}" stroke="${markColor(mark)}"/>`;
+  });
+  return `
+    <svg class="di-lines" viewBox="0 0 ${box.width} ${box.height}" style="width:${box.width}px; height:${box.height}px">${lines.join('')}</svg>
+    ${noted.map(({ id, i, mark }, k) => `
+      <div class="di-note" data-note="${escapeHtml(id)}" data-mark="${i}" style="left:${mark.note.x}px; top:${mark.note.y}px; width:${mark.note.w}px;${mark.note.h ? ` min-height:${mark.note.h}px;` : ''} border-color:${markColor(mark)}">
+        <b class="di-note-num" style="background:${markColor(mark)}">${escapeHtml(mark.note.num || k + 1)}</b>${withBreaks(mark.note.text)}
+      </div>`).join('')}`;
+}
+
+const screensHtml = (data, field, screens = chosenScreens(data, field)) => {
+  const places = screenPlaces(data, screens, field.box);
+  return screens.map((screen, i) => mockup(screen, places[i], marksHtml(data.screenMarks?.[screen.id]))).join('')
+    + (field.notes ? notesHtml(data, screens, places, field.box) : '');
 };
 
 const newTaskInfo = () => ({ title: '', details: '', participants: null });
@@ -927,6 +988,7 @@ const TEMPLATES = [
     id: 'detailedInfo1',
     name: 'Detailed Information (Type 1)',
     fields: [
+      { key: 'legend', label: 'Legend', type: 'legend', default: true },
       {
         key: 'infos',
         label: 'Task information',
@@ -947,14 +1009,14 @@ const TEMPLATES = [
       ${bgShapes()}
       <div class="slide-head">
         <p class="slide-title">${slideText('Detailed Information')}</p>
-        ${statusLegend('task-results')}
+        ${d.legend ? statusLegend('task-results') : ''}
       </div>
       <div class="di-list${diWide(d) ? ' wide' : ''}">
         ${d.fragments.map((f) => detailedInfoItem(f.info, { head: f.head, details: f.blocks.join('') })).join('')}
       </div>
       ${diWide(d) ? '' : `
         <div class="di-image">
-          ${chosenScreens(d).length ? screensHtml(d) : '<span>Choose 1 to 3 screens</span>'}
+          ${chosenScreens(d, DI_SCREENS_FIELD).length ? screensHtml(d, DI_SCREENS_FIELD) : '<span>Choose 1 to 3 screens</span>'}
         </div>`}`,
   },
   {
@@ -964,7 +1026,7 @@ const TEMPLATES = [
       // No character limit: one line on the slide, cut off with "…" where it runs out of room.
       { key: 'title', label: 'Header', type: 'text', placeholder: 'Enter the task header' },
       { key: 'legend', label: 'Legend', type: 'legend', default: true },
-      { key: 'image', label: 'Image', type: 'image', size: [1820, 926], hint: 'Slot size: 1820 × 926 px' },
+      DI2_SCREENS_FIELD,
     ],
     render: (d) => `
       ${bgShapes()}
@@ -972,9 +1034,7 @@ const TEMPLATES = [
         <p class="slide-title">${escapeHtml(d.title)}</p>
         ${d.legend ? statusLegend('task-results') : ''}
       </div>
-      <div class="wf-image">
-        ${d.image ? `<img ${imageAttrs(d, 'image')} alt="">` : '<span>Image · 1820 × 926</span>'}
-      </div>`,
+      <div class="wf-image">${screensHtml(d, DI2_SCREENS_FIELD)}</div>`,
   },
   {
     id: 'summary',

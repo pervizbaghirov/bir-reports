@@ -12,7 +12,7 @@ const TRANSLATIONS = {
 
 // Values that are choices, not text (result colors), and keys that hold links, images or settings.
 const STATUS_VALUES = new Set(['success', 'challenging', 'fail']);
-const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|from|to)$|(Fit|Visible)$/; // Wireflow: only arrow labels
+const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|num|from|to)$|(Fit|Visible)$/; // Wireflow: only arrow labels
 
 const isTranslatable = (value) => typeof value === 'string'
   && !STATUS_VALUES.has(value)
@@ -25,6 +25,7 @@ function textLimit(field, path) {
   if (field.type === 'text' && path.length === 1) return field.max;
   if (field.type === 'links' && last === 'title') return field.titleMax;
   if (field.type === 'prototype' && last === 'label') return field.labelMax;
+  if (field.notes && path[0] === 'screenMarks' && last === 'text') return field.noteMax;
   if (field.type === 'rainbow') return { info: field.infoMax, text: field.taskMax }[last];
   return undefined;
 }
@@ -48,6 +49,8 @@ function collectTexts(pages) {
         }
       };
       walk(page.data[field.key], [field.key]);
+      // Notes of the chosen screens' marks are kept outside the field value.
+      if (field.notes) (page.data.screens || []).forEach((id) => walk(page.data.screenMarks?.[id] || [], ['screenMarks', id]));
     });
   });
   return { texts, limits };

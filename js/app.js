@@ -109,13 +109,15 @@ state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
   delete data.image;
   delete data.imageFit;
 });
-// Detailed Information (type 1) once had an uploaded image; it now shows screens from the screen
+// Detailed Information (both types) once had an uploaded image; it now shows screens from the screen
 // list. An old image is kept in the list (not chosen: it was made for the whole slot).
-state.pages.filter((p) => p.tpl === 'detailedInfo1').forEach((page) => {
+state.pages.filter((p) => ['detailedInfo1', 'detailedInfo2'].includes(p.tpl)).forEach((page) => {
   const { data } = page;
-  if (data.image) state.uploads.push({ id: `up-${uid()}`, name: 'Uploaded image', image: data.image, w: 901, h: 881, device: 'web' });
+  const [w, h] = page.tpl === 'detailedInfo1' ? [901, 881] : [1820, 926];
+  if (data.image) state.uploads.push({ id: `up-${uid()}`, name: 'Uploaded image', image: data.image, w, h, device: 'web' });
   if ('imageVisible' in data) data.screensVisible = data.imageVisible;
   data.screens ??= [];
+  data.legend ??= true; // Type 1 got a legend field later; it was always shown before
   delete data.image;
   delete data.imageFit;
   delete data.imageVisible;
@@ -288,8 +290,10 @@ function fieldError(field, data) {
   }
   if (field.type === 'screens') {
     const count = value.filter(screenById).length;
-    if (!count) return `Choose 1 to ${field.max} screens`;
-    return count > field.max ? `At most ${field.max} screens` : '';
+    if (count < field.min) return `Choose 1 to ${field.max} screens`;
+    if (count > field.max) return `At most ${field.max} screens`;
+    const long = field.notes && value.some((id) => (data.screenMarks?.[id] || []).some((m) => (m.note?.text || '').length > field.noteMax));
+    return long ? `A note can be at most ${field.noteMax} characters` : '';
   }
   if (field.type === 'richtext') {
     if (richTextIsEmpty(value)) return 'This field is required';
@@ -433,6 +437,7 @@ const counterText = (field, value) => {
     return `${count} ${field.countLabel[count === 1 ? 0 : 1]}`;
   }
   if (field.type === 'richtext') return `${Math.round(richTextUsage(field, value) * 100)}% of space used`;
+  if (field.type === 'screens' && field.max === Infinity) return `${value.length} screen${value.length === 1 ? '' : 's'}`;
   return `${['links', 'prototype', 'screens'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
 };
 
@@ -468,9 +473,11 @@ function createField(field, page, update) {
       if (!structural) refresh();
     }, () => data[field.key]);
   } else if (field.type === 'screens') {
-    input = createScreensInput(field, data, (changes) => {
+    // A quiet change (typing a note) redraws the slides but not the form.
+    input = createScreensInput(field, data, (changes, quiet = false) => {
       Object.assign(data, changes);
-      update(field.key, data[field.key], true);
+      update(field.key, data[field.key], !quiet);
+      if (quiet) refresh();
     });
   } else if (field.type === 'image') {
     input = createImageInput(field, data[field.key], (value) => update(field.key, value, true));
@@ -1225,12 +1232,12 @@ function createScreensInput(field, data, commit) {
     if (!picked.includes(id) && full) { showToast(`At most ${field.max} screens`); return; }
     const screens = picked.includes(id) ? picked : [...picked, id];
     if (!at && !data.screenLayout) { commit({ screens }); return; }
-    const layout = { ...frozenLayout(data, picked.map((x) => byId[x])) };
+    const layout = { ...frozenLayout(data, picked.map((x) => byId[x]), field.box) };
     if (!layout[id] || at) {
       const others = Object.values(layout).filter((_, i) => Object.keys(layout)[i] !== id);
-      const w = layout[id]?.w || (others.length ? others.reduce((sum, p) => sum + p.w, 0) / others.length : autoPlaces([screen], DI_SCREENS_BOX)[0].w * 0.6);
+      const w = layout[id]?.w || (others.length ? others.reduce((sum, p) => sum + p.w, 0) / others.length : autoPlaces([screen], field.box)[0].w * 0.6);
       const h = w * frameRatio(screen);
-      const center = at || { x: DI_SCREENS_BOX.width / 2, y: DI_SCREENS_BOX.height / 2 };
+      const center = at || { x: field.box.width / 2, y: field.box.height / 2 };
       layout[id] = { x: center.x - w / 2, y: center.y - h / 2, w };
     }
     board.selected = { id };
@@ -1246,7 +1253,7 @@ function createScreensInput(field, data, commit) {
     if (picked.includes(btn.dataset.id)) takeOff(btn.dataset.id);
     else commit({});
   }));
-  if (library.some((g) => g.screens.length)) el.append(createScreenBoard(data, picked.map((id) => byId[id]), commit, place));
+  if (library.some((g) => g.screens.length)) el.append(createScreenBoard(field, data, picked.map((id) => byId[id]), commit, place));
 
   const upload = $('.shot-upload', el);
   const addFiles = async (files) => {
@@ -1277,19 +1284,14 @@ const MIN_MARK_SIZE = 8; // slot px; a smaller drag is a click
 const KEEP_INSIDE = 40; // slot px of a moved screen that stay in the slot
 
 // The hand-made layout, or the automatic places as a starting point for one.
-function frozenLayout(data, screens) {
-  const places = screenPlaces(data, screens);
+function frozenLayout(data, screens, box) {
+  const places = screenPlaces(data, screens, box);
   return Object.fromEntries(screens.map((sc, i) => [sc.id, { x: places[i].x, y: places[i].y, w: places[i].w }]));
 }
 
-// The screen's inside (the part within the frame), where marks are measured.
-function screenInside(screen, p) {
-  const b = frameBorder(screen, p.w);
-  return { x: p.x + b, y: p.y + b, w: p.w - 2 * b, h: p.h - 2 * b };
-}
-
-function createScreenBoard(data, screens, commit, place) {
-  const { width, height } = DI_SCREENS_BOX;
+function createScreenBoard(field, data, screens, commit, place) {
+  const { box } = field;
+  const { width, height } = box;
   const ids = screens.map((sc) => sc.id);
   if (board.selected && !ids.includes(board.selected.id)) board.selected = null;
   const el = document.createElement('div');
@@ -1306,11 +1308,19 @@ function createScreenBoard(data, screens, commit, place) {
         </div>
         <button type="button" class="icon-btn shot-expand" title="${board.expanded ? 'Close the large view' : 'Open in a large view'}" aria-label="${board.expanded ? 'Close the large view' : 'Open in a large view'}">${board.expanded ? ICONS.collapse : ICONS.expand}</button>
       </div>
-      <div class="shot-stage"><div class="shot-canvas" style="width:${width}px; height:${height}px"></div></div>
+      <div class="shot-stage" style="aspect-ratio:${width} / ${height}"><div class="shot-canvas" style="width:${width}px; height:${height}px"></div></div>
+      ${field.notes && board.selected?.mark !== undefined ? `
+        <div class="shot-note">
+          <span>Note for this mark <em>optional · shown in a numbered box joined to the mark</em></span>
+          <div class="shot-note-row">
+            <label class="shot-note-num"><em>Number</em><input maxlength="3" aria-label="Number on the note"></label>
+            <label class="shot-note-text"><em>Text</em><textarea rows="2" maxlength="${field.noteMax}" placeholder="What happened here"></textarea></label>
+          </div>
+        </div>` : ''}
       <div class="shot-foot">
         <p>${board.tool === 'move'
-          ? 'Drag screens here from the list. Move a screen, or pull its corner to resize it; what sticks out of the box is cut off.'
-          : `Draw a box over a part of a screen to mark it ${TASK_RESULT_COLORS[board.tool].label.toLowerCase()}.`}</p>
+          ? `Drag screens here from the list. Move a screen, or pull its corner to resize it; what sticks out of the box is cut off.${field.notes ? ' Click a mark to give it a note.' : ''}`
+          : `Draw a box over a part of a screen to mark it ${TASK_RESULT_COLORS[board.tool].label.toLowerCase()}. Drag a mark to move it, or its corner to resize it.`}</p>
         ${data.screenLayout ? '<button type="button" class="link-btn shot-reset">Reset layout</button>' : ''}
       </div>
     </div>`;
@@ -1334,7 +1344,7 @@ function createScreenBoard(data, screens, commit, place) {
 
   // `view`: the page data as drawn, with the change being dragged.
   let view = data;
-  const placeOf = (id) => screenPlaces(view, screens)[ids.indexOf(id)];
+  const placeOf = (id) => screenPlaces(view, screens, box)[ids.indexOf(id)];
   const draw = () => {
     const sel = board.selected;
     let overlay = '';
@@ -1352,7 +1362,14 @@ function createScreenBoard(data, screens, commit, place) {
           <b class="shot-handle" style="left:${r.x + r.w}px; top:${r.y + r.h}px"></b>`;
       }
     }
-    canvas.innerHTML = (screens.length ? screensHtml(view, screens) : '<p class="shot-empty">Drag screens here</p>') + overlay;
+    canvas.innerHTML = (screens.length ? screensHtml(view, field, screens) : '<p class="shot-empty">Drag screens here</p>') + overlay;
+    // A selected note: outlined, with a handle on its bottom-right corner to resize it.
+    const note = sel && $(`.di-note[data-note="${CSS.escape(sel.id)}"][data-mark="${sel.mark}"]`, canvas);
+    if (note && sel.note) {
+      note.classList.add('is-selected');
+      if (!canvas.isConnected) { requestAnimationFrame(() => { if (canvas.isConnected) draw(); }); return; } // measured once on the page
+      canvas.insertAdjacentHTML('beforeend', `<b class="shot-handle note-handle" style="left:${note.offsetLeft + note.offsetWidth}px; top:${note.offsetTop + note.offsetHeight}px"></b>`);
+    }
   };
   draw();
 
@@ -1382,9 +1399,30 @@ function createScreenBoard(data, screens, commit, place) {
     const screenEl = e.target.closest('.wf-screen');
     const sel = board.selected;
     let move;
-    if (e.target.closest('.shot-handle') && sel) {
+    const noteEl = e.target.closest('.di-note');
+    if (e.target.closest('.note-handle') && sel?.note) {
+      const marks0 = marksOf(sel.id);
+      const n0 = marks0[sel.mark].note;
+      const h0 = $('.di-note.is-selected', canvas)?.offsetHeight || NOTE.minHeight;
+      move = (pt) => {
+        const marks = marksOf(sel.id);
+        marks[sel.mark] = { ...marks[sel.mark], note: { ...n0, w: clamp(n0.w + pt.x - start.x, 160, width - n0.x), h: clamp(h0 + pt.y - start.y, NOTE.minHeight, height - n0.y) } };
+        view = { ...view, screenMarks: withMarks(sel.id, marks) };
+      };
+    } else if (noteEl) {
+      // Select a note (and its mark) and move it.
+      const id = noteEl.dataset.note;
+      const i = Number(noteEl.dataset.mark);
+      board.selected = { id, mark: i, note: true };
+      const n0 = marksOf(id)[i].note;
+      move = (pt) => {
+        const marks = marksOf(id);
+        marks[i] = { ...marks[i], note: { ...n0, x: clamp(n0.x + pt.x - start.x, 0, width - n0.w), y: clamp(n0.y + pt.y - start.y, 0, height - 60) } };
+        view = { ...view, screenMarks: withMarks(id, marks) };
+      };
+    } else if (e.target.closest('.shot-handle') && sel) {
       if (sel.mark === undefined) {
-        const layout = frozenLayout(view, screens);
+        const layout = frozenLayout(view, screens, box);
         const p0 = layout[sel.id];
         const ratio = frameRatio(screens[ids.indexOf(sel.id)]);
         move = (pt) => {
@@ -1412,6 +1450,25 @@ function createScreenBoard(data, screens, commit, place) {
         marks[sel.mark] = { ...m0, x: clamp(m0.x + (pt.x - start.x) / box.w, 0, 1 - m0.w), y: clamp(m0.y + (pt.y - start.y) / box.h, 0, 1 - m0.h) };
         view = { ...view, screenMarks: withMarks(sel.id, marks) };
       };
+    } else if (e.target.closest('.di-mark') && screenEl) {
+      // An existing mark, with any tool: drag it to move it, or drag its bottom-right corner to resize it.
+      const id = screenEl.dataset.screen;
+      const i = Number(e.target.closest('.di-mark').dataset.mark);
+      board.selected = { id, mark: i };
+      const box = screenInside(screens[ids.indexOf(id)], placeOf(id));
+      const m0 = marksOf(id)[i];
+      const grab = 16 / scale;
+      const corner = start.x > box.x + (m0.x + m0.w) * box.w - grab && start.y > box.y + (m0.y + m0.h) * box.h - grab;
+      move = (pt) => {
+        const dx = (pt.x - start.x) / box.w;
+        const dy = (pt.y - start.y) / box.h;
+        const marks = marksOf(id);
+        marks[i] = corner
+          ? { ...m0, w: clamp(m0.w + dx, MIN_MARK_SIZE / box.w, 1 - m0.x), h: clamp(m0.h + dy, MIN_MARK_SIZE / box.h, 1 - m0.y) }
+          : { ...m0, x: clamp(m0.x + dx, 0, 1 - m0.w), y: clamp(m0.y + dy, 0, 1 - m0.h) };
+        view = { ...view, screenMarks: withMarks(id, marks) };
+      };
+      draw();
     } else if (board.tool !== 'move' && screenEl) {
       // Draw a new mark on this screen.
       const id = screenEl.dataset.screen;
@@ -1426,15 +1483,12 @@ function createScreenBoard(data, screens, commit, place) {
         view = { ...view, screenMarks: withMarks(id, big ? [...marks0, mark] : marks0) };
         board.selected = big ? { id, mark: marks0.length } : null;
       };
-    } else if (board.tool === 'move' && e.target.closest('.di-mark') && screenEl) {
-      board.selected = { id: screenEl.dataset.screen, mark: Number(e.target.closest('.di-mark').dataset.mark) };
-      draw();
-      return;
+      // After drawing, the form is redrawn (commit), so a new mark's note input appears.
     } else if (board.tool === 'move' && (screenEl || e.target.closest('.shot-sel'))) {
       // Select and move a screen.
       const id = screenEl ? screenEl.dataset.screen : sel.id;
       board.selected = { id };
-      const layout = frozenLayout(view, screens);
+      const layout = frozenLayout(view, screens, box);
       const p0 = layout[id];
       const h = p0.w * frameRatio(screens[ids.indexOf(id)]);
       move = (pt) => {
@@ -1444,7 +1498,11 @@ function createScreenBoard(data, screens, commit, place) {
       };
       draw();
     } else {
-      if (board.selected) { board.selected = null; draw(); }
+      if (board.selected) {
+        const hadNoteInput = field.notes && board.selected.mark !== undefined;
+        board.selected = null;
+        if (hadNoteInput) commit({}); else draw();
+      }
       return;
     }
     e.preventDefault();
@@ -1457,6 +1515,7 @@ function createScreenBoard(data, screens, commit, place) {
       canvas.removeEventListener('pointercancel', onUp);
       cancelAnimationFrame(frame);
       if (moved && view !== data) commit({ screenLayout: view.screenLayout ?? null, screenMarks: view.screenMarks || {} });
+      else if (field.notes) commit({}); // the selection decides which note input the form shows
       else draw();
     };
     canvas.addEventListener('pointermove', onMove);
@@ -1469,8 +1528,41 @@ function createScreenBoard(data, screens, commit, place) {
     if (e.key === 'Escape' && board.expanded) { board.expanded = false; commit({}); }
   });
 
+  // The selected mark's note: typing redraws the slides and the board, not the form.
+  // The number is filled in automatically (shown as the placeholder) unless one is typed.
+  const noteInput = $('.shot-note textarea', el);
+  const numInput = $('.shot-note-num input', el);
+  if (noteInput) {
+    const { id, mark } = board.selected;
+    const note = data.screenMarks?.[id]?.[mark]?.note;
+    noteInput.value = note?.text || '';
+    numInput.value = note?.num || '';
+    const autoNumber = () => {
+      const noted = placedMarks(data, screens, screenPlaces(data, screens, box)).filter((p) => p.mark.note?.text?.trim());
+      const at = noted.findIndex((p) => p.id === id && p.i === mark);
+      return String(at < 0 ? noted.length + 1 : at + 1);
+    };
+    numInput.placeholder = autoNumber();
+    const save = (changes) => {
+      const marks = [...(data.screenMarks?.[id] || [])];
+      const m = marks[mark];
+      if (!m) return;
+      const s = screens[ids.indexOf(id)];
+      const inside = screenInside(s, screenPlaces(data, screens, box)[ids.indexOf(id)]);
+      const rect = { x: inside.x + m.x * inside.w, y: inside.y + m.y * inside.h, w: m.w * inside.w, h: m.h * inside.h };
+      marks[mark] = { ...m, note: { text: '', ...(m.note || newNotePlace(rect, box)), ...changes } };
+      commit({ screenMarks: { ...data.screenMarks, [id]: marks } }, true);
+      view = data;
+      draw();
+      numInput.placeholder = autoNumber();
+    };
+    [noteInput, numInput].forEach((input) => input.addEventListener('keydown', (e) => e.stopPropagation())); // Delete edits the text, not the mark
+    noteInput.addEventListener('input', () => save({ text: noteInput.value }));
+    numInput.addEventListener('input', () => save({ num: numInput.value.trim() }));
+  }
+
   // Keep the keyboard on the board after a redraw, so Delete still removes the selected mark.
-  if (board.selected) requestAnimationFrame(() => { if (el.isConnected) el.focus({ preventScroll: true }); });
+  if (board.selected && !noteInput) requestAnimationFrame(() => { if (el.isConnected) el.focus({ preventScroll: true }); });
 
   // Screens dragged from the list land where they are dropped.
   stage.addEventListener('dragover', (e) => {
