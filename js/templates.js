@@ -28,6 +28,9 @@
  *              removable starts present (required) but can be removed with a delete icon and added back (`addLabel`)
  *              legend   (type) true/false: the Success / Challenging / Fail legend, removed and added back with buttons
  *              size     image: [width, height] of the slot in px; uploads are downscaled to 2× this
+ *              prototype (type) Figma prototype links (flows); each flow's screens and connections are read
+ *                       from Figma (see figma.js) and drawn as a wireflow diagram on a slide of its own;
+ *                       max = number of flows, labelMax = arrow label limit
  *   render     (data, ctx) => HTML; ctx = { pageNo, total }
  *              Mark single-line text with `data-fit data-fit-min="<px>"` to shrink its font until it fits.
  */
@@ -180,6 +183,98 @@ function normalizeUrl(raw) {
   } catch {
     return '';
   }
+}
+
+/* Wireflow diagram: the prototype's screens in columns by how many steps they are from the start
+   screen, joined by dashed arrows (a shared trunk from each screen, then one branch per target).
+   A flow longer than `maxColumns` continues on a second row. Everything is scaled to fit the
+   1820 × 926 slot. */
+// gapX: space between columns for the arrows, about half a screen wide, within [min, max].
+const FLOW_BOX = { width: 1820, height: 926, gapX: { ratio: 0.45, min: 70, max: 200 }, gapY: 40, rowGap: 70, maxColumns: 6 };
+
+function flowDiagram({ screens, edges, start }) {
+  const byId = Object.fromEntries(screens.map((s) => [s.id, s]));
+  // Columns: breadth-first from the start screen, in the order the connections were found.
+  const column = { [start]: 0 };
+  const columns = [[start]];
+  for (let c = 0; c < columns.length; c += 1) {
+    columns[c].forEach((id) => edges.filter((e) => e.from === id && byId[e.to] && !(e.to in column)).forEach((e) => {
+      column[e.to] = c + 1;
+      (columns[c + 1] ??= []).push(e.to);
+    }));
+  }
+  const { width, height, gapY, rowGap, maxColumns } = FLOW_BOX;
+  const perRow = columns.length > maxColumns ? Math.ceil(columns.length / 2) : columns.length;
+  const rows = [columns.slice(0, perRow), columns.slice(perRow)].filter((r) => r.length);
+  const bandHeight = (height - rowGap * (rows.length - 1)) / rows.length;
+
+  const colWidth = (ids) => Math.max(...ids.map((id) => byId[id].w));
+  const rowWidth = (row) => row.reduce((sum, ids) => sum + colWidth(ids), 0);
+  const widest = rows.reduce((a, b) => (rowWidth(b) > rowWidth(a) ? b : a));
+  const gaps = widest.length - 1;
+  const heightScale = Math.min(...columns.map((ids) => (bandHeight - gapY * (ids.length - 1)) / ids.reduce((sum, id) => sum + byId[id].h, 0)));
+  // Long flows get narrower gaps, so the screens stay as large as possible.
+  const { ratio, min, max } = FLOW_BOX.gapX;
+  const avgWidth = rowWidth(widest) / widest.length;
+  const firstScale = Math.min(width / (rowWidth(widest) + ratio * avgWidth * gaps), heightScale);
+  const gapX = Math.min(max, Math.max(min, ratio * avgWidth * firstScale));
+  const scale = Math.min(...rows.map((row) => (width - gapX * (row.length - 1)) / rowWidth(row)), heightScale);
+
+  // Screen boxes in slot pixels. Rows start at the same left edge; the whole diagram is centered.
+  const box = {};
+  const usedWidth = Math.max(...rows.map((row) => rowWidth(row) * scale + gapX * (row.length - 1)));
+  const usedHeight = rows.length * Math.max(...columns.map((ids) => ids.reduce((sum, id) => sum + byId[id].h * scale, 0) + gapY * (ids.length - 1)))
+    + rowGap * (rows.length - 1);
+  const rowHeight = (usedHeight - rowGap * (rows.length - 1)) / rows.length;
+  rows.forEach((row, r) => {
+    const top = (height - usedHeight) / 2 + r * (rowHeight + rowGap);
+    let x = (width - usedWidth) / 2;
+    row.forEach((ids) => {
+      const cw = colWidth(ids) * scale;
+      const colHeight = ids.reduce((sum, id) => sum + byId[id].h * scale, 0) + gapY * (ids.length - 1);
+      let y = top + (rowHeight - colHeight) / 2;
+      ids.forEach((id) => {
+        const w = byId[id].w * scale;
+        const h = byId[id].h * scale;
+        box[id] = { x: x + (cw - w) / 2, y, w, h, right: x + cw, row: r, rowBottom: top + rowHeight };
+        y += h + gapY;
+      });
+      x += cw + gapX;
+    });
+  });
+
+  // Only forward connections are drawn (a "back" button would point into an earlier column).
+  // An arrow to the next row runs down below its row, back to the left, then into the screen.
+  const forward = edges.filter((e) => box[e.from] && box[e.to] && column[e.to] > column[e.from]);
+  const arrows = forward.map((e) => {
+    const a = box[e.from];
+    const b = box[e.to];
+    const y1 = a.y + a.h / 2;
+    const y2 = b.y + b.h / 2;
+    const elbow = a.right + gapX / 2;
+    const end = b.x - 9; // the arrowhead reaches 7.5px past the line end
+    let d = `M${a.x + a.w} ${y1} H${elbow} V${y2} H${end}`;
+    let labelX = elbow;
+    if (b.row > a.row) {
+      const between = a.rowBottom + rowGap / 2;
+      labelX = b.x - gapX / 2;
+      d = `M${a.x + a.w} ${y1} H${elbow} V${between} H${labelX} V${y2} H${end}`;
+    }
+    const label = e.label ? `<text x="${labelX}" y="${y2 - 16}" text-anchor="middle">${escapeHtml(e.label)}</text>` : '';
+    return `<path d="${d}" marker-end="url(#wf-arrow)"/>${label}`;
+  });
+
+  return `
+    <svg class="wf-arrows" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
+      <defs><marker id="wf-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M0 0 10 5 0 10z"/></marker></defs>
+      ${arrows.join('')}
+    </svg>
+    ${Object.entries(box).map(([id, b]) => `
+      <div class="wf-screen" style="left:${b.x}px; top:${b.y}px; width:${b.w}px; height:${b.h}px;
+        border-width:${Math.max(3, b.w * 0.03)}px; border-radius:${b.w * 0.13}px">
+        <img src="${byId[id].image}" alt="${escapeHtml(byId[id].name)}" style="border-radius:${b.w * 0.1}px">
+      </div>`).join('')}`;
 }
 
 const COVER_META = [
@@ -502,27 +597,43 @@ const TEMPLATES = [
     protected: true,
     fields: [
       {
-        key: 'links',
-        label: 'Links',
-        type: 'links',
-        max: 4,
-        titleMax: 25,
-        default: [{ title: '', url: '' }], // more can be added, up to `max`
+        key: 'flows',
+        label: 'Flows',
+        type: 'prototype',
+        max: 6,
+        labelMax: 20,
+        hint: 'The wireflow is built from the prototype: its screens and the connections between them. Every flow gets a slide of its own.',
+        default: [{ url: '', builtFrom: '', start: '', screens: [], edges: [] }], // more flows can be added, up to `max`
       },
-      { key: 'image', label: 'Wireflow image', type: 'image', size: [1820, 926], hint: 'Slot size: 1820 × 926 px' },
+      {
+        key: 'links',
+        label: 'Other links',
+        type: 'links',
+        max: 3,
+        titleMax: 25,
+        default: [], // added on demand, shown next to the Figma link on every Wireflow slide
+      },
     ],
-    render: (d) => `
+    split: (d) => (d.flows?.length ? d.flows : [{}]).map((flow) => ({ ...d, flow })),
+    render: (d) => {
+      const proto = d.flow || {};
+      const links = [
+        ...(proto.url ? [{ title: slideText('Figma link'), url: proto.url }] : []),
+        ...(d.links || []),
+      ];
+      return `
       ${bgShapes()}
       <div class="wf-head">
         <p class="slide-title">${slideText('Wireflow')}</p>
         <div class="wf-links">
-          ${(d.links || []).map((link) => `
+          ${links.map((link) => `
             <a class="wf-link" href="${escapeHtml(normalizeUrl(link.url))}" target="_blank" rel="noopener">${escapeHtml(link.title)}</a>`).join('')}
         </div>
       </div>
       <div class="wf-image">
-        ${d.image ? `<img ${imageAttrs(d, 'image')} alt="Wireflow">` : '<span>Wireflow image · 1820 × 926</span>'}
-      </div>`,
+        ${proto.screens?.length ? flowDiagram(proto) : '<span>The wireflow is built from the Figma prototype link</span>'}
+      </div>`;
+    },
   },
   {
     id: 'methodology',

@@ -92,12 +92,19 @@ state.pages.forEach((page) => TEMPLATE_BY_ID[page.tpl].fields.forEach((f) => {
   if (f.type !== 'list' || !f.statuses) return;
   page.data[f.key] = page.data[f.key].map((item) => (typeof item === 'string' ? { text: item, status: '' } : item));
 }));
-// Wireflow once started with three preset link titles; ones left untouched (no URL) are removed.
+// Wireflow once had a links field with preset titles and an uploaded image. Now the Figma links are
+// flows of their own (each flow's diagram is built from its link) and the other links start empty.
 const OLD_LINK_TITLES = ['Useberry prototype link', 'Figma link (Verified)', 'Figma link (Unverified)'];
 state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
-  const links = page.data.links || [];
-  const kept = links.filter((link) => !(OLD_LINK_TITLES.includes(link.title) && !link.url.trim()));
-  if (kept.length !== links.length) page.data.links = kept.length ? kept : [{ title: '', url: '' }];
+  const { data } = page;
+  if (data.prototype) { data.flows = [data.prototype]; delete data.prototype; } // one flow, while in testing
+  if (data.flows) return;
+  const links = (data.links || []).filter((link) => link.url.trim() || (link.title.trim() && !OLD_LINK_TITLES.includes(link.title)));
+  const figma = links.find((link) => parseFigmaUrl(link.url));
+  data.flows = [{ ...structuredClone(TEMPLATE_BY_ID.wireflow.fields[0].default[0]), url: figma?.url || '' }];
+  data.links = links.filter((link) => link !== figma).slice(0, 3);
+  delete data.image;
+  delete data.imageFit;
 });
 
 // Newly released base designs join the deck at their place in the base order.
@@ -237,6 +244,16 @@ function fieldError(field, data) {
   if (field.type === 'links') {
     if (value.length > field.max) return `At most ${field.max} links`;
     return value.map((link) => linkError(field, link)).find(Boolean) || '';
+  }
+  if (field.type === 'prototype') {
+    const flowError = (flow, i) => {
+      const prefix = value.length > 1 ? `Flow ${i + 1}: ` : '';
+      if (!flow.url.trim()) return `${prefix}Enter the Figma prototype link`;
+      if (!parseFigmaUrl(flow.url)) return `${prefix}Enter a Figma link, for example, https://www.figma.com/proto/...`;
+      if (!flow.screens.length || flow.builtFrom !== flow.url) return `${prefix}Build the wireflow from the Figma link`;
+      return '';
+    };
+    return value.map(flowError).find(Boolean) || '';
   }
   if (field.type === 'richtext') {
     if (richTextIsEmpty(value)) return 'This field is required';
@@ -380,7 +397,7 @@ const counterText = (field, value) => {
     return `${count} ${field.countLabel[count === 1 ? 0 : 1]}`;
   }
   if (field.type === 'richtext') return `${Math.round(richTextUsage(field, value) * 100)}% of space used`;
-  return `${field.type === 'links' ? value.length : String(value ?? '').length}/${field.max}`;
+  return `${['links', 'prototype'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
 };
 
 function createField(field, page, update) {
@@ -409,6 +426,11 @@ function createField(field, page, update) {
   let input;
   if (field.type === 'richtext') {
     input = createRichTextInput(field, data[field.key], (value) => { update(field.key, value); refresh(); });
+  } else if (field.type === 'prototype') {
+    input = createPrototypeInput(field, data[field.key], (value, structural) => {
+      update(field.key, value, structural);
+      if (!structural) refresh();
+    }, () => data[field.key]);
   } else if (field.type === 'image') {
     input = createImageInput(field, data[field.key], (value) => update(field.key, value, true));
   } else if (COMPOSITE_TYPES.includes(field.type)) {
@@ -456,6 +478,12 @@ function createField(field, page, update) {
     });
   }
   refresh();
+  if (input.tokenField) {
+    const group = document.createElement('div');
+    group.className = 'field-group';
+    group.append(input.tokenField, wrap);
+    return group;
+  }
   return wrap;
 }
 

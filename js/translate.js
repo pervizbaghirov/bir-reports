@@ -12,7 +12,7 @@ const TRANSLATIONS = {
 
 // Values that are choices, not text (result colors), and keys that hold links, images or settings.
 const STATUS_VALUES = new Set(['success', 'challenging', 'fail']);
-const SKIPPED_KEY = /^(url|link|image)$|(Fit|Visible)$/;
+const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|from|to)$|(Fit|Visible)$/; // Wireflow: only arrow labels
 
 const isTranslatable = (value) => typeof value === 'string'
   && !STATUS_VALUES.has(value)
@@ -24,6 +24,7 @@ function textLimit(field, path) {
   const last = path.at(-1);
   if (field.type === 'text' && path.length === 1) return field.max;
   if (field.type === 'links' && last === 'title') return field.titleMax;
+  if (field.type === 'prototype' && last === 'label') return field.labelMax;
   if (field.type === 'rainbow') return { info: field.infoMax, text: field.taskMax }[last];
   return undefined;
 }
