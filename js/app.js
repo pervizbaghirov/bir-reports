@@ -14,6 +14,8 @@ const ICONS = {
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
+  collapse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>',
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
 };
 
@@ -79,6 +81,7 @@ const state = {
   selected: null,
   knownBase: [], // base designs already added once; a deleted one is not brought back
   navCollapsed: false, // page list shrunk to page numbers
+  uploads: [], // uploaded screenshots in the screen list (see screenLibrary)
 };
 
 try {
@@ -106,6 +109,17 @@ state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
   delete data.image;
   delete data.imageFit;
 });
+// Detailed Information (type 1) once had an uploaded image; it now shows screens from the screen
+// list. An old image is kept in the list (not chosen: it was made for the whole slot).
+state.pages.filter((p) => p.tpl === 'detailedInfo1').forEach((page) => {
+  const { data } = page;
+  if (data.image) state.uploads.push({ id: `up-${uid()}`, name: 'Uploaded image', image: data.image, w: 901, h: 881, device: 'web' });
+  if ('imageVisible' in data) data.screensVisible = data.imageVisible;
+  data.screens ??= [];
+  delete data.image;
+  delete data.imageFit;
+  delete data.imageVisible;
+});
 
 // Newly released base designs join the deck at their place in the base order.
 BASE_TEMPLATES.forEach((t, i) => {
@@ -128,6 +142,19 @@ function save() {
     }
   }, 300);
 }
+
+/* Screen list: the screens of every built flow on the Wireflow pages, then uploaded screenshots.
+   Detailed Information pages choose their screens from it by id. */
+function screenLibrary() {
+  const flows = state.pages.filter((p) => p.tpl === 'wireflow').flatMap((p) => p.data.flows || []);
+  const groups = flows.map((flow, i) => ({
+    title: `Flow ${i + 1}`,
+    device: deviceOf(flow),
+    screens: (flow.screens || []).map((sc) => ({ ...sc, device: deviceOf(flow) })),
+  })).filter((g) => g.screens.length);
+  return [...groups, { title: 'Uploaded screenshots', uploads: true, screens: state.uploads }];
+}
+const screenById = (id) => screenLibrary().flatMap((g) => g.screens).find((sc) => sc.id === id);
 
 const selectedPage = () => state.pages.find((p) => p.id === state.selected);
 const indexOf = (id) => state.pages.findIndex((p) => p.id === id);
@@ -185,7 +212,10 @@ function renderList() {
 function renderEditor() {
   const editor = $('#editor');
   const page = selectedPage();
+  // Redrawing the same page keeps the form where it was scrolled to.
+  const scroll = editor.dataset.page === page?.id ? editor.scrollTop : 0;
   editor.innerHTML = '';
+  editor.dataset.page = page?.id || '';
   if (!page) return;
 
   const t = TEMPLATE_BY_ID[page.tpl];
@@ -209,6 +239,7 @@ function renderEditor() {
     editor.insertAdjacentHTML('beforeend', '<p class="notice">This page is fixed: its content cannot be changed.</p>');
   }
   t.fields.forEach((field) => editor.append(createField(field, page, update)));
+  editor.scrollTop = scroll;
 }
 
 function render() {
@@ -254,6 +285,11 @@ function fieldError(field, data) {
       return '';
     };
     return value.map(flowError).find(Boolean) || '';
+  }
+  if (field.type === 'screens') {
+    const count = value.filter(screenById).length;
+    if (!count) return `Choose 1 to ${field.max} screens`;
+    return count > field.max ? `At most ${field.max} screens` : '';
   }
   if (field.type === 'richtext') {
     if (richTextIsEmpty(value)) return 'This field is required';
@@ -397,7 +433,7 @@ const counterText = (field, value) => {
     return `${count} ${field.countLabel[count === 1 ? 0 : 1]}`;
   }
   if (field.type === 'richtext') return `${Math.round(richTextUsage(field, value) * 100)}% of space used`;
-  return `${['links', 'prototype'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
+  return `${['links', 'prototype', 'screens'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
 };
 
 function createField(field, page, update) {
@@ -431,6 +467,11 @@ function createField(field, page, update) {
       update(field.key, value, structural);
       if (!structural) refresh();
     }, () => data[field.key]);
+  } else if (field.type === 'screens') {
+    input = createScreensInput(field, data, (changes) => {
+      Object.assign(data, changes);
+      update(field.key, data[field.key], true);
+    });
   } else if (field.type === 'image') {
     input = createImageInput(field, data[field.key], (value) => update(field.key, value, true));
   } else if (COMPOSITE_TYPES.includes(field.type)) {
@@ -1115,6 +1156,336 @@ function createImageInput(field, value, onChange) {
   el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
   el.addEventListener('dragleave', () => el.classList.remove('over'));
   el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); readFile(e.dataTransfer.files[0]); });
+  return el;
+}
+
+/* ---------- Screen picker ---------- */
+
+const SHOT_HEIGHT = 104; // thumbnail height in the screen list, px
+const SCREENSHOT_MAX_RATIO = 2.4; // a longer screenshot is kept from the top only
+
+// Device of an uploaded screenshot (and so its mockup), from its shape.
+const shapeDevice = (w, h) => (h / w >= 1.55 ? 'mobile' : h / w >= 1.05 ? 'tablet' : 'web');
+
+async function prepareScreenshot(file) {
+  const img = await loadImage(await readAsDataUrl(file));
+  const w = img.naturalWidth;
+  const h = Math.min(img.naturalHeight, Math.round(w * SCREENSHOT_MAX_RATIO));
+  const image = await storedImage(img.src, { w, h });
+  return { id: `up-${uid()}`, name: file.name.replace(/\.[^.]+$/, '') || 'Screenshot', image, w, h, device: shapeDevice(w, img.naturalHeight) };
+}
+
+// The screen list grouped by flow, with "Upload" in the uploaded group, and the layout board below.
+// A click on a screen chooses it (numbered in the order chosen) or takes it off; a screen can also be
+// dragged onto the board. Uploads only join the list. commit(changes) saves page data and redraws.
+function createScreensInput(field, data, commit) {
+  const library = screenLibrary();
+  const byId = Object.fromEntries(library.flatMap((g) => g.screens.map((sc) => [sc.id, sc])));
+  const picked = data.screens.filter((id) => byId[id]);
+  const full = picked.length >= field.max;
+  const el = document.createElement('div');
+  el.className = 'shots';
+  const tile = (sc, group) => {
+    const n = picked.indexOf(sc.id) + 1;
+    const width = Math.round(SHOT_HEIGHT / screenRatio(sc));
+    return `
+      <div class="shot-item" style="width:${width}px">
+        <button type="button" class="shot${n ? ' on' : ''}" data-id="${sc.id}" title="${escapeHtml(sc.name)}" draggable="${!full || n ? 'true' : 'false'}"
+          style="width:${width}px; height:${SHOT_HEIGHT}px"${full && !n ? ' disabled' : ''}>
+          <img src="${sc.image}" alt="">
+          ${n ? `<span class="shot-num">${n}</span>` : ''}
+        </button>
+        ${group.uploads ? `
+          <button type="button" class="shot-remove" data-id="${sc.id}" title="Remove from the list">${ICONS.trash}</button>` : ''}
+      </div>`;
+  };
+  el.innerHTML = `
+    ${library.length === 1 ? '<p class="shots-note">The screens of the wireflows appear here once a flow is built on the Wireflow page.</p>' : ''}
+    ${library.map((group) => `
+      <div class="shots-group">
+        <div class="shots-head">${group.title}${group.device ? `<span>${DEVICES[group.device].label}</span>` : ''}</div>
+        <div class="shots-grid">
+          ${group.screens.map((sc) => tile(sc, group)).join('')}
+          ${group.uploads ? `
+            <label class="shot-upload" style="height:${SHOT_HEIGHT}px">${ICONS.image}<span>Upload</span>
+              <input type="file" accept="image/*" multiple></label>` : ''}
+        </div>
+      </div>`).join('')}`;
+
+  // Taking a screen off also takes it off the hand-made layout (its marks are kept for later).
+  const takeOff = (id) => {
+    const layout = data.screenLayout && { ...data.screenLayout };
+    if (layout) delete layout[id];
+    commit({ screens: picked.filter((x) => x !== id), screenLayout: layout && Object.keys(layout).length ? layout : null });
+  };
+  // Chooses a screen, or moves a chosen one, centered at `at` (slot px). With a point, or when the
+  // layout is already by hand, every screen gets a hand-made place.
+  const place = (id, at) => {
+    const screen = byId[id];
+    if (!picked.includes(id) && full) { showToast(`At most ${field.max} screens`); return; }
+    const screens = picked.includes(id) ? picked : [...picked, id];
+    if (!at && !data.screenLayout) { commit({ screens }); return; }
+    const layout = { ...frozenLayout(data, picked.map((x) => byId[x])) };
+    if (!layout[id] || at) {
+      const others = Object.values(layout).filter((_, i) => Object.keys(layout)[i] !== id);
+      const w = layout[id]?.w || (others.length ? others.reduce((sum, p) => sum + p.w, 0) / others.length : autoPlaces([screen], DI_SCREENS_BOX)[0].w * 0.6);
+      const h = w * frameRatio(screen);
+      const center = at || { x: DI_SCREENS_BOX.width / 2, y: DI_SCREENS_BOX.height / 2 };
+      layout[id] = { x: center.x - w / 2, y: center.y - h / 2, w };
+    }
+    board.selected = { id };
+    commit({ screens, screenLayout: layout });
+  };
+
+  $$('.shot', el).forEach((btn) => {
+    btn.addEventListener('click', () => (picked.includes(btn.dataset.id) ? takeOff(btn.dataset.id) : place(btn.dataset.id)));
+    btn.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/x-screen', btn.dataset.id));
+  });
+  $$('.shot-remove', el).forEach((btn) => btn.addEventListener('click', () => {
+    state.uploads = state.uploads.filter((sc) => sc.id !== btn.dataset.id);
+    if (picked.includes(btn.dataset.id)) takeOff(btn.dataset.id);
+    else commit({});
+  }));
+  if (library.some((g) => g.screens.length)) el.append(createScreenBoard(data, picked.map((id) => byId[id]), commit, place));
+
+  const upload = $('.shot-upload', el);
+  const addFiles = async (files) => {
+    const images = [...files].filter((file) => file.type.startsWith('image/'));
+    if (!images.length) return;
+    try {
+      state.uploads.push(...await Promise.all(images.map(prepareScreenshot)));
+      commit({});
+      showToast(images.length === 1 ? 'Screenshot added to the list' : `${images.length} screenshots added to the list`);
+    } catch (e) {
+      console.error(e);
+      showToast('Could not read the image');
+    }
+  };
+  $('input', upload).addEventListener('change', (e) => addFiles(e.target.files));
+  upload.addEventListener('dragover', (e) => { e.preventDefault(); upload.classList.add('over'); });
+  upload.addEventListener('dragleave', () => upload.classList.remove('over'));
+  upload.addEventListener('drop', (e) => { e.preventDefault(); upload.classList.remove('over'); addFiles(e.dataTransfer.files); });
+  return el;
+}
+
+/* ---------- Layout board: screens placed by hand and color marks ---------- */
+
+// Board state that outlives a redraw: the tool in use, what is selected, and whether it is enlarged.
+const board = { tool: 'move', selected: null, expanded: false };
+const MIN_SCREEN_WIDTH = 60; // slot px
+const MIN_MARK_SIZE = 8; // slot px; a smaller drag is a click
+const KEEP_INSIDE = 40; // slot px of a moved screen that stay in the slot
+
+// The hand-made layout, or the automatic places as a starting point for one.
+function frozenLayout(data, screens) {
+  const places = screenPlaces(data, screens);
+  return Object.fromEntries(screens.map((sc, i) => [sc.id, { x: places[i].x, y: places[i].y, w: places[i].w }]));
+}
+
+// The screen's inside (the part within the frame), where marks are measured.
+function screenInside(screen, p) {
+  const b = frameBorder(screen, p.w);
+  return { x: p.x + b, y: p.y + b, w: p.w - 2 * b, h: p.h - 2 * b };
+}
+
+function createScreenBoard(data, screens, commit, place) {
+  const { width, height } = DI_SCREENS_BOX;
+  const ids = screens.map((sc) => sc.id);
+  if (board.selected && !ids.includes(board.selected.id)) board.selected = null;
+  const el = document.createElement('div');
+  el.className = `shot-board${board.expanded ? ' expanded' : ''}`;
+  el.tabIndex = -1;
+  el.innerHTML = `
+    <div class="shot-panel">
+      <div class="shots-head">Layout</div>
+      <div class="shot-tools">
+        <div class="segmented">
+          <button type="button" data-tool="move">Move</button>
+          ${Object.entries(TASK_RESULT_COLORS).map(([key, st]) => `
+            <button type="button" data-tool="${key}"><i style="background:${st.color}"></i>${st.label}</button>`).join('')}
+        </div>
+        <button type="button" class="icon-btn shot-expand" title="${board.expanded ? 'Close the large view' : 'Open in a large view'}" aria-label="${board.expanded ? 'Close the large view' : 'Open in a large view'}">${board.expanded ? ICONS.collapse : ICONS.expand}</button>
+      </div>
+      <div class="shot-stage"><div class="shot-canvas" style="width:${width}px; height:${height}px"></div></div>
+      <div class="shot-foot">
+        <p>${board.tool === 'move'
+          ? 'Drag screens here from the list. Move a screen, or pull its corner to resize it; what sticks out of the box is cut off.'
+          : `Draw a box over a part of a screen to mark it ${TASK_RESULT_COLORS[board.tool].label.toLowerCase()}.`}</p>
+        ${data.screenLayout ? '<button type="button" class="link-btn shot-reset">Reset layout</button>' : ''}
+      </div>
+    </div>`;
+  const stage = $('.shot-stage', el);
+  const canvas = $('.shot-canvas', el);
+  $$('[data-tool]', el).forEach((btn) => {
+    btn.classList.toggle('on', btn.dataset.tool === board.tool);
+    btn.addEventListener('click', () => { board.tool = btn.dataset.tool; board.selected = board.tool === 'move' ? board.selected : null; commit({}); });
+  });
+  $('.shot-expand', el).addEventListener('click', () => { board.expanded = !board.expanded; commit({}); });
+  $('.shot-reset', el)?.addEventListener('click', () => { board.selected = null; commit({ screenLayout: null }); });
+  el.addEventListener('click', (e) => { if (e.target === el) { board.expanded = false; commit({}); } }); // backdrop
+
+  // The board is drawn at the slot's own size and scaled down to the stage.
+  let scale = 1;
+  new ResizeObserver(() => {
+    scale = stage.clientWidth / width;
+    canvas.style.transform = `scale(${scale})`;
+    canvas.style.setProperty('--s', scale);
+  }).observe(stage);
+
+  // `view`: the page data as drawn, with the change being dragged.
+  let view = data;
+  const placeOf = (id) => screenPlaces(view, screens)[ids.indexOf(id)];
+  const draw = () => {
+    const sel = board.selected;
+    let overlay = '';
+    if (sel && sel.mark === undefined && board.tool === 'move') {
+      const p = placeOf(sel.id);
+      overlay = `<div class="shot-sel" data-kind="screen" style="left:${p.x}px; top:${p.y}px; width:${p.w}px; height:${p.h}px"></div>
+        <b class="shot-handle" style="left:${Math.min(p.x + p.w, width)}px; top:${Math.min(p.y + p.h, height)}px"></b>`;
+    } else if (sel && sel.mark !== undefined) {
+      const m = view.screenMarks?.[sel.id]?.[sel.mark];
+      if (m) {
+        const box = screenInside(screens[ids.indexOf(sel.id)], placeOf(sel.id));
+        const r = { x: box.x + m.x * box.w, y: box.y + m.y * box.h, w: m.w * box.w, h: m.h * box.h };
+        overlay = `<div class="shot-sel mark" data-kind="mark" style="left:${r.x}px; top:${r.y}px; width:${r.w}px; height:${r.h}px">
+            <button type="button" class="shot-del" title="Remove mark">${ICONS.close}</button></div>
+          <b class="shot-handle" style="left:${r.x + r.w}px; top:${r.y + r.h}px"></b>`;
+      }
+    }
+    canvas.innerHTML = (screens.length ? screensHtml(view, screens) : '<p class="shot-empty">Drag screens here</p>') + overlay;
+  };
+  draw();
+
+  let frame;
+  const redraw = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(draw); };
+  const point = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
+  };
+  const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+  const marksOf = (id) => [...(view.screenMarks?.[id] || [])];
+  const withMarks = (id, marks) => ({ ...view.screenMarks, [id]: marks });
+  const removeMark = () => {
+    const { id, mark } = board.selected;
+    const marks = marksOf(id);
+    marks.splice(mark, 1);
+    board.selected = null;
+    commit({ screenMarks: withMarks(id, marks) });
+  };
+
+  // One drag at a time: `move(pt)` updates `view`, release saves it.
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    el.focus({ preventScroll: true });
+    if (e.target.closest('.shot-del')) { removeMark(); return; }
+    const start = point(e);
+    const screenEl = e.target.closest('.wf-screen');
+    const sel = board.selected;
+    let move;
+    if (e.target.closest('.shot-handle') && sel) {
+      if (sel.mark === undefined) {
+        const layout = frozenLayout(view, screens);
+        const p0 = layout[sel.id];
+        const ratio = frameRatio(screens[ids.indexOf(sel.id)]);
+        move = (pt) => {
+          const w = Math.max(MIN_SCREEN_WIDTH, p0.w + pt.x - start.x, (p0.w * ratio + pt.y - start.y) / ratio);
+          view = { ...view, screenLayout: { ...layout, [sel.id]: { ...p0, w } } };
+        };
+      } else {
+        const box = screenInside(screens[ids.indexOf(sel.id)], placeOf(sel.id));
+        const m0 = marksOf(sel.id)[sel.mark];
+        move = (pt) => {
+          const marks = marksOf(sel.id);
+          marks[sel.mark] = {
+            ...m0,
+            w: clamp(m0.w + (pt.x - start.x) / box.w, MIN_MARK_SIZE / box.w, 1 - m0.x),
+            h: clamp(m0.h + (pt.y - start.y) / box.h, MIN_MARK_SIZE / box.h, 1 - m0.y),
+          };
+          view = { ...view, screenMarks: withMarks(sel.id, marks) };
+        };
+      }
+    } else if (e.target.closest('.shot-sel.mark')) {
+      const box = screenInside(screens[ids.indexOf(sel.id)], placeOf(sel.id));
+      const m0 = marksOf(sel.id)[sel.mark];
+      move = (pt) => {
+        const marks = marksOf(sel.id);
+        marks[sel.mark] = { ...m0, x: clamp(m0.x + (pt.x - start.x) / box.w, 0, 1 - m0.w), y: clamp(m0.y + (pt.y - start.y) / box.h, 0, 1 - m0.h) };
+        view = { ...view, screenMarks: withMarks(sel.id, marks) };
+      };
+    } else if (board.tool !== 'move' && screenEl) {
+      // Draw a new mark on this screen.
+      const id = screenEl.dataset.screen;
+      const box = screenInside(screens[ids.indexOf(id)], placeOf(id));
+      const from = { x: clamp((start.x - box.x) / box.w, 0, 1), y: clamp((start.y - box.y) / box.h, 0, 1) };
+      const marks0 = marksOf(id);
+      board.selected = null;
+      move = (pt) => {
+        const to = { x: clamp((pt.x - box.x) / box.w, 0, 1), y: clamp((pt.y - box.y) / box.h, 0, 1) };
+        const mark = { status: board.tool, x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y) };
+        const big = mark.w * box.w >= MIN_MARK_SIZE && mark.h * box.h >= MIN_MARK_SIZE;
+        view = { ...view, screenMarks: withMarks(id, big ? [...marks0, mark] : marks0) };
+        board.selected = big ? { id, mark: marks0.length } : null;
+      };
+    } else if (board.tool === 'move' && e.target.closest('.di-mark') && screenEl) {
+      board.selected = { id: screenEl.dataset.screen, mark: Number(e.target.closest('.di-mark').dataset.mark) };
+      draw();
+      return;
+    } else if (board.tool === 'move' && (screenEl || e.target.closest('.shot-sel'))) {
+      // Select and move a screen.
+      const id = screenEl ? screenEl.dataset.screen : sel.id;
+      board.selected = { id };
+      const layout = frozenLayout(view, screens);
+      const p0 = layout[id];
+      const h = p0.w * frameRatio(screens[ids.indexOf(id)]);
+      move = (pt) => {
+        const x = clamp(p0.x + pt.x - start.x, KEEP_INSIDE - p0.w, width - KEEP_INSIDE);
+        const y = clamp(p0.y + pt.y - start.y, KEEP_INSIDE - h, height - KEEP_INSIDE);
+        view = { ...view, screenLayout: { ...layout, [id]: { ...p0, x, y } } };
+      };
+      draw();
+    } else {
+      if (board.selected) { board.selected = null; draw(); }
+      return;
+    }
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    let moved = false;
+    const onMove = (ev) => { moved = true; move(point(ev)); redraw(); };
+    const onUp = () => {
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      cancelAnimationFrame(frame);
+      if (moved && view !== data) commit({ screenLayout: view.screenLayout ?? null, screenMarks: view.screenMarks || {} });
+      else draw();
+    };
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+  });
+
+  el.addEventListener('keydown', (e) => {
+    if (['Delete', 'Backspace'].includes(e.key) && board.selected?.mark !== undefined) { e.preventDefault(); removeMark(); }
+    if (e.key === 'Escape' && board.expanded) { board.expanded = false; commit({}); }
+  });
+
+  // Keep the keyboard on the board after a redraw, so Delete still removes the selected mark.
+  if (board.selected) requestAnimationFrame(() => { if (el.isConnected) el.focus({ preventScroll: true }); });
+
+  // Screens dragged from the list land where they are dropped.
+  stage.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes('text/x-screen')) return;
+    e.preventDefault();
+    stage.classList.add('over');
+  });
+  stage.addEventListener('dragleave', () => stage.classList.remove('over'));
+  stage.addEventListener('drop', (e) => {
+    const id = e.dataTransfer.getData('text/x-screen');
+    stage.classList.remove('over');
+    if (!id) return;
+    e.preventDefault();
+    place(id, point(e));
+  });
   return el;
 }
 

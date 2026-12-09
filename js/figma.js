@@ -82,17 +82,27 @@ function linksOf(screen) {
   return [...new Set(found.sort((a, b) => a.y - b.y).map((f) => f.to))].filter((to) => to !== screen.id);
 }
 
+// The flow's device, from the usual width of its frames: phone frames are narrower than 600 px,
+// tablet frames narrower than 1100 px, anything wider is web.
+function flowDevice(screens) {
+  const widths = screens.map((s) => s.w).sort((a, b) => a - b);
+  const width = widths[Math.floor(widths.length / 2)];
+  if (width < 600) return 'mobile';
+  return width < 1100 ? 'tablet' : 'web';
+}
+
 // Every screen is shown at one device size (`view`): the top of a long (scrolling) screen is kept,
-// a shorter one gets white below. Picked from the screens: the most common phone-shaped size,
-// else the first screen's width at an iPhone's proportions (375 × 812).
-function deviceSize(screens) {
-  const phoneLike = screens.filter((s) => s.h / s.w >= 1.6 && s.h / s.w <= 2.4);
+// a shorter one gets white below. Picked from the screens: the most common size shaped like the
+// device's screen, else the first screen's width at the device's usual proportions (DEVICES).
+function deviceSize(screens, device) {
+  const { ratio, ratios } = DEVICES[device];
+  const fitting = screens.filter((s) => s.h / s.w >= ratios[0] && s.h / s.w <= ratios[1]);
   const counts = {};
-  phoneLike.forEach((s) => { const k = `${s.w}x${s.h}`; counts[k] = (counts[k] || 0) + 1; });
+  fitting.forEach((s) => { const k = `${s.w}x${s.h}`; counts[k] = (counts[k] || 0) + 1; });
   const common = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
   if (common) { const [w, h] = common.split('x').map(Number); return { w, h }; }
   const w = screens[0].w;
-  return { w, h: Math.round((w * 812) / 375) };
+  return { w, h: Math.round(w * ratio) };
 }
 
 // Screen image as a data URL at the device size (WebP when the browser can make it, else JPEG),
@@ -209,7 +219,8 @@ async function buildFlow(url, previous = {}, onStep = () => {}) {
   onStep(`Figma is drawing ${order.length} screen${order.length === 1 ? '' : 's'}`);
   const { images, err } = await figmaGet(`/images/${link.key}?ids=${order.map(encodeURIComponent).join(',')}&format=png&scale=1&use_absolute_bounds=true`); // exactly the frame: nothing that sticks out of it
   if (err) throw new Error(`Figma could not draw the screens: ${err}`);
-  const view = deviceSize(order.map((id) => all[id]));
+  const device = flowDevice(order.map((id) => all[id]));
+  const view = deviceSize(order.map((id) => all[id]), device);
   let loaded = 0;
   onStep(`Loading screen images: 0 of ${order.length}`);
   const screens = await Promise.all(order.map(async (id) => {
@@ -219,12 +230,12 @@ async function buildFlow(url, previous = {}, onStep = () => {}) {
     onStep(`Loading screen images: ${loaded} of ${order.length}`);
     return { id, name: all[id].name, w: view.w, h: view.h, image };
   }));
-  return { url, builtFrom: url, start, screens, edges, more };
+  return { url, builtFrom: url, start, device, screens, edges, more };
 }
 
 /* ---------- Editor input ---------- */
 
-const formatBuilt = (flow) => `${flow.screens.length} screen${flow.screens.length === 1 ? '' : 's'}, ${flow.edges.length} arrow${flow.edges.length === 1 ? '' : 's'}`;
+const formatBuilt = (flow) => `${DEVICES[deviceOf(flow)].label} · ${flow.screens.length} screen${flow.screens.length === 1 ? '' : 's'}, ${flow.edges.length} arrow${flow.edges.length === 1 ? '' : 's'}`;
 const emptyFlow = () => ({ url: '', builtFrom: '', start: '', screens: [], edges: [] });
 
 // One block per flow and "+ Add flow". The Figma token is shared by all flows, so it gets a field of

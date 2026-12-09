@@ -66,9 +66,13 @@
 .slot-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; }
 .wf-image span { font-size: 28px; font-weight: 500; color: #a1a1aa; }
 /* Each screen in a phone mockup: a dark frame with rounded corners (sizes set per diagram scale) */
-.wf-screen { position: absolute; box-sizing: border-box; border: solid #1d1d1f; background: #1d1d1f;
-  box-shadow: 0 0 0 1.5px #c7c7cc, 0 12px 32px rgba(0, 0, 0, .12); }
-.wf-screen img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.wf-screen { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;
+  border: solid #1d1d1f; background: #1d1d1f; box-shadow: 0 0 0 1.5px #c7c7cc, 0 12px 32px rgba(0, 0, 0, .12); }
+.wf-screen img { display: block; flex: 1; min-height: 0; width: 100%; object-fit: cover; object-position: top; background: #fff; }
+/* Web: a light browser window with a top bar and three dots (sized by the bar's font-size) */
+.wf-screen.web { border-color: #e4e4e7; background: #e4e4e7; box-shadow: 0 0 0 1px #d4d4d8, 0 12px 32px rgba(0, 0, 0, .1); }
+.wf-bar { flex: none; height: 1em; display: flex; align-items: center; gap: .2em; padding-left: .45em; }
+.wf-bar i { width: .24em; height: .24em; border-radius: 50%; background: #a1a1aa; }
 .wf-arrows { position: absolute; left: 0; top: 0; width: 1820px; height: 926px; overflow: visible; }
 .wf-arrows > path { fill: none; stroke: #9a9a9a; stroke-width: 3; stroke-dasharray: 12 8; }
 .wf-arrows marker path { fill: #9a9a9a; }
@@ -148,3 +152,5 @@
   .preview .page:last-child { break-after: auto; } /* no blank page after the last slide */
   .page { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+/* Detailed Information: a part of a screen outlined in a status color */
+.di-mark { position: absolute; box-sizing: border-box; border: 4px solid; border-radius: 14px; }

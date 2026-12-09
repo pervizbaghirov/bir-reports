@@ -31,6 +31,8 @@
  *              prototype (type) Figma prototype links (flows); each flow's screens and connections are read
  *                       from Figma (see figma.js) and drawn as a wireflow diagram on a slide of its own;
  *                       max = number of flows, labelMax = arrow label limit
+ *              screens  (type) 1 to `max` screens chosen from the screen list: the wireflows' screens and
+ *                       uploaded screenshots (screenLibrary in app.js); stored as screen ids
  *   render     (data, ctx) => HTML; ctx = { pageNo, total }
  *              Mark single-line text with `data-fit data-fit-min="<px>"` to shrink its font until it fits.
  */
@@ -185,14 +187,53 @@ function normalizeUrl(raw) {
   }
 }
 
+/* Device mockups. A screen is shown in the frame of its device: a phone, a tablet, or a browser
+   window for web. `ratio` is the usual screen height ÷ width, used when a screen's own shape is
+   outside `ratios`; `bar` is the browser's top bar, and the frame sizes are parts of the mockup
+   width. `perRow`: most screens in one row of a wireflow. */
+const DEVICES = {
+  mobile: { label: 'Mobile', ratio: 812 / 375, ratios: [1.6, 2.4], bar: 0, border: 0.03, radius: 0.13, inner: 0.1, perRow: 6 },
+  tablet: { label: 'Tablet', ratio: 4 / 3, ratios: [0.65, 1.5], bar: 0, border: 0.025, radius: 0.06, inner: 0.035, perRow: 4 },
+  web: { label: 'Web', ratio: 900 / 1440, ratios: [0.5, 0.8], bar: 0.04, border: 0.004, radius: 0.015, inner: 0.011, perRow: 3 },
+};
+const deviceOf = (screen) => (DEVICES[screen.device] ? screen.device : 'mobile');
+
+// Height ÷ width of a screen as shown: its own shape, unless that is unusual for its device
+// (a long scrolling page then shows its top part).
+function screenRatio(screen) {
+  const { ratio, ratios } = DEVICES[deviceOf(screen)];
+  const own = screen.h / screen.w;
+  return own >= ratios[0] && own <= ratios[1] ? own : ratio;
+}
+// Height ÷ width of the whole mockup, the browser bar included.
+const frameRatio = (screen) => screenRatio(screen) + DEVICES[deviceOf(screen)].bar;
+
+// Frame thickness of a mockup `w` px wide.
+const frameBorder = (screen, w) => { const d = DEVICES[deviceOf(screen)]; return Math.max(d.bar ? 1.5 : 3, w * d.border); };
+
+// A screen in its device mockup, placed at { x, y, w, h } (the mockup's outer box); `inside` is
+// drawn over the screen (e.g. marks).
+function mockup(screen, { x, y, w, h }, inside = '') {
+  const device = deviceOf(screen);
+  const d = DEVICES[device];
+  return `
+    <div class="wf-screen ${device}" data-screen="${escapeHtml(screen.id)}" style="left:${x}px; top:${y}px; width:${w}px; height:${h}px;
+      border-width:${frameBorder(screen, w)}px; border-radius:${w * d.radius}px">
+      ${d.bar ? `<div class="wf-bar" style="font-size:${w * d.bar}px"><i></i><i></i><i></i></div>` : ''}
+      <img src="${screen.image}" alt="${escapeHtml(screen.name)}" style="border-radius:${w * d.inner}px">
+      ${inside}
+    </div>`;
+}
+
 /* Wireflow diagram: the prototype's screens in columns by how many steps they are from the start
    screen, joined by dashed arrows (a shared trunk from each screen, then one branch per target).
    With a screen range only those screens are drawn; "• • •" before or after them shows that the
-   flow goes on. A flow longer than `maxColumns` continues on a second row. Everything is scaled to
-   fit the 1820 × 926 slot. */
+   flow goes on. Screens are drawn in their device's mockup. A phone flow longer than 6 steps is
+   split evenly over rows; web (3 a row) and tablet (4 a row) fill a row before starting the next.
+   Everything is scaled to fit the 1820 × 926 slot. */
 // gapX: space between columns for the arrows, about half a screen wide, within [min, max].
 // stub: room for a "• • •" marker and its arrow, added to gapX.
-const FLOW_BOX = { width: 1820, height: 926, gapX: { ratio: 0.45, min: 70, max: 200 }, gapY: 40, rowGap: 70, maxColumns: 6, stub: 60 };
+const FLOW_BOX = { width: 1820, height: 926, gapX: { ratio: 0.45, min: 70, max: 200 }, gapY: 40, rowGap: 70, stub: 60 };
 
 // Screens shown (1-based, inclusive): the whole flow unless a range was chosen.
 function flowRange(flow) {
@@ -204,7 +245,12 @@ function flowRange(flow) {
 
 function flowDiagram(flow) {
   const { screens, edges, start } = flow;
-  const byId = Object.fromEntries(screens.map((s) => [s.id, s]));
+  const device = deviceOf(flow);
+  // Layout sizes are the mockups' (a browser bar makes a web screen taller).
+  const byId = Object.fromEntries(screens.map((s) => {
+    const screen = { ...s, device };
+    return [s.id, { ...screen, h: s.w * frameRatio(screen) }];
+  }));
   // Steps from the start screen, over the whole flow (so a range keeps the flow's own columns).
   const depth = { [start]: 0 };
   const queue = [start];
@@ -229,9 +275,10 @@ function flowDiagram(flow) {
   const leadsOn = unique(edges.filter((e) => byId[e.to] && shown.has(e.from) && !shown.has(e.to)
     && (depth[e.to] ?? 0) > (depth[e.from] ?? 0)).map((e) => e.from));
 
-  const { width, height, gapY, rowGap, maxColumns, stub } = FLOW_BOX;
-  const perRow = columns.length > maxColumns ? Math.ceil(columns.length / 2) : columns.length;
-  const rows = [columns.slice(0, perRow), columns.slice(perRow)].filter((r) => r.length);
+  const { width, height, gapY, rowGap, stub } = FLOW_BOX;
+  const rowCount = Math.ceil(columns.length / DEVICES[device].perRow);
+  const perRow = device === 'mobile' ? Math.ceil(columns.length / rowCount) : DEVICES[device].perRow;
+  const rows = Array.from({ length: rowCount }, (_, r) => columns.slice(r * perRow, (r + 1) * perRow)).filter((r) => r.length);
   const bandHeight = (height - rowGap * (rows.length - 1)) / rows.length;
   // Room for the markers: before the first column of the first row, after the last column of the last row.
   const lead = (r) => (r === 0 && comesFrom.some((id) => column[id] === 0) ? 1 : 0);
@@ -239,7 +286,9 @@ function flowDiagram(flow) {
 
   const colWidth = (ids) => Math.max(...ids.map((id) => byId[id].w));
   const rowWidth = (row) => row.reduce((sum, ids) => sum + colWidth(ids), 0);
-  const slots = (r) => rows[r].length - 1 + lead(r) + tail(r); // gaps in the row, markers included
+  // Gaps in the row, markers included. With several rows, one more gap (half on each side) leaves
+  // room for the arrows that run on to the next row.
+  const slots = (r) => rows[r].length - 1 + lead(r) + tail(r) + (rows.length > 1 ? 1 : 0);
   const widest = rows.reduce((a, _, r) => (rowWidth(rows[r]) > rowWidth(rows[a]) ? r : a), 0);
   const heightScale = Math.min(...columns.map((ids) => (bandHeight - gapY * (ids.length - 1)) / ids.reduce((sum, id) => sum + byId[id].h, 0)));
   // Long flows get narrower gaps, so the screens stay as large as possible.
@@ -257,7 +306,7 @@ function flowDiagram(flow) {
   const usedHeight = rows.length * Math.max(...columns.map((ids) => ids.reduce((sum, id) => sum + byId[id].h * scale, 0) + gapY * (ids.length - 1)))
     + rowGap * (rows.length - 1);
   const rowHeight = (usedHeight - rowGap * (rows.length - 1)) / rows.length;
-  const left = (width - usedWidth) / 2 + (rows.some((_, r) => lead(r)) ? gapX + stub : 0);
+  const left = (width - usedWidth) / 2 + (rows.some((_, r) => lead(r)) ? gapX + stub : 0) + (rows.length > 1 ? gapX / 2 : 0);
   rows.forEach((row, r) => {
     const top = (height - usedHeight) / 2 + r * (rowHeight + rowGap);
     let x = left;
@@ -322,11 +371,7 @@ function flowDiagram(flow) {
       ${arrows.join('')}
       ${markers.join('')}
     </svg>
-    ${Object.entries(box).map(([id, b]) => `
-      <div class="wf-screen" style="left:${b.x}px; top:${b.y}px; width:${b.w}px; height:${b.h}px;
-        border-width:${Math.max(3, b.w * 0.03)}px; border-radius:${b.w * 0.13}px">
-        <img src="${byId[id].image}" alt="${escapeHtml(byId[id].name)}" style="border-radius:${b.w * 0.1}px">
-      </div>`).join('')}`;
+    ${Object.entries(box).map(([id, b]) => mockup(byId[id], b)).join('')}`;
 }
 
 const COVER_META = [
@@ -427,7 +472,8 @@ const taskResultItem = (n, result) => `
     <div class="rich tr-text">${sanitizeRichText(result.text)}</div>
   </div>`;
 
-/* Detailed Info (type 1): task infos on the left, one image on the right (like Wireflow) */
+/* Detailed Info (type 1): task infos on the left, 1 to 3 screens on the right, chosen from the
+   wireflows' screens and uploaded screenshots (see screenLibrary in app.js) */
 const DI_AREA = { width: 904, height: 881 }; // 1080 − 149 top − 50 bottom margin
 const DI_GAP = 25;
 const DI_DETAILS_WIDTH = 884;
@@ -435,12 +481,58 @@ const DI_MAX_PARTICIPANTS = 20;
 const DI_TITLE_MAX_LINES = 2;
 const DI_WIDE_WIDTH = 1820; // content width when the image is removed
 
-// The image can be removed (and added back); without it the task infos use the full page width.
-const DI_IMAGE_FIELD = {
-  key: 'image', label: 'Image', type: 'image', size: [901, 881], hint: 'Slot size: 901 × 881 px',
-  removable: true, addLabel: 'Add image',
+const DI_SCREENS_BOX = { width: 901, height: 881, gap: 40 };
+
+// The screens can be removed (and added back); without them the task infos use the full page width.
+const DI_SCREENS_FIELD = {
+  key: 'screens', label: 'Screens', type: 'screens', max: 3, default: [],
+  removable: true, addLabel: 'Add screens',
+  hint: 'Choose 1 to 3 screens. Screens of the wireflows appear here; a screenshot is uploaded to the list first.',
 };
-const diWide = (data) => !isShown(data, DI_IMAGE_FIELD);
+const diWide = (data) => !isShown(data, DI_SCREENS_FIELD);
+
+// Automatic places of the chosen screens: one row of equal height or one column of equal width,
+// whichever shows them larger, centered in the box.
+function autoPlaces(screens, { width, height, gap }) {
+  const ratios = screens.map(frameRatio);
+  const gaps = gap * (screens.length - 1);
+  const rowH = Math.min(height, (width - gaps) / ratios.reduce((sum, r) => sum + 1 / r, 0));
+  const colW = Math.min(width, (height - gaps) / ratios.reduce((sum, r) => sum + r, 0));
+  const inRow = ratios.reduce((sum, r) => sum + (rowH * rowH) / r, 0) >= ratios.reduce((sum, r) => sum + colW * colW * r, 0);
+  const sizes = ratios.map((r) => (inRow ? { w: rowH / r, h: rowH } : { w: colW, h: colW * r }));
+  let at = inRow
+    ? (width - sizes.reduce((sum, b) => sum + b.w, 0) - gaps) / 2
+    : (height - sizes.reduce((sum, b) => sum + b.h, 0) - gaps) / 2;
+  return screens.map((screen, i) => {
+    const { w, h } = sizes[i];
+    const place = inRow ? { x: at, y: (height - h) / 2, w, h } : { x: (width - w) / 2, y: at, w, h };
+    at += (inRow ? w : h) + gap;
+    return place;
+  });
+}
+
+const chosenScreens = (data) => (data.screens || []).map((id) => screenById(id)).filter(Boolean).slice(0, DI_SCREENS_FIELD.max);
+
+// Where each chosen screen is drawn: where it was placed by hand (`screenLayout`: id -> { x, y, w },
+// in slot px; a screen may stick out of the slot, the slot cuts it off), else its automatic place.
+function screenPlaces(data, screens) {
+  const auto = autoPlaces(screens, DI_SCREENS_BOX);
+  return screens.map((screen, i) => {
+    const p = data.screenLayout?.[screen.id];
+    return p ? { x: p.x, y: p.y, w: p.w, h: p.w * frameRatio(screen) } : auto[i];
+  });
+}
+
+// Marks on a screen (`screenMarks`: id -> [{ status, x, y, w, h }], parts of the screen inside the
+// frame), outlined in the status colors of the legend.
+const marksHtml = (marks = []) => marks.map((m, i) => `
+  <div class="di-mark" data-mark="${i}" style="left:${m.x * 100}%; top:${m.y * 100}%; width:${m.w * 100}%; height:${m.h * 100}%;
+    border-color:${TASK_RESULT_COLORS[m.status]?.color || '#000'}"></div>`).join('');
+
+const screensHtml = (data, screens = chosenScreens(data)) => {
+  const places = screenPlaces(data, screens);
+  return screens.map((screen, i) => mockup(screen, places[i], marksHtml(data.screenMarks?.[screen.id]))).join('');
+};
 
 const newTaskInfo = () => ({ title: '', details: '', participants: null });
 
@@ -847,9 +939,9 @@ const TEMPLATES = [
         // Details have no limit (they continue on the next slide), so the box is unbounded.
         fit: { className: 'rich di-details', width: DI_DETAILS_WIDTH, height: Infinity },
       },
-      DI_IMAGE_FIELD,
+      DI_SCREENS_FIELD,
     ],
-    // Content that doesn't fit continues on an identical slide (with the same image).
+    // Content that doesn't fit continues on an identical slide (with the same screens).
     split: (d) => paginateTaskInfos(d.infos, diWide(d)).map((fragments) => ({ ...d, fragments })),
     render: (d) => `
       ${bgShapes()}
@@ -862,7 +954,7 @@ const TEMPLATES = [
       </div>
       ${diWide(d) ? '' : `
         <div class="di-image">
-          ${d.image ? `<img ${imageAttrs(d, 'image')} alt="">` : '<span>Image · 901 × 881</span>'}
+          ${chosenScreens(d).length ? screensHtml(d) : '<span>Choose 1 to 3 screens</span>'}
         </div>`}`,
   },
   {
