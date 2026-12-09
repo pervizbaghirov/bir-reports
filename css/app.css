@@ -287,6 +287,14 @@ svg { width: 14px; height: 14px; }
 .proto-token p { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--g700); }
 .proto-token-row { display: flex; gap: 6px; }
 .proto-token-row input { flex: 1; min-width: 0; }
+.proto-range { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.proto-range-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--g500); }
+/* Own chevron with room on the right; black border on focus, like the text inputs */
+.proto-range-row select { flex: 1; min-width: 0; height: 36px; padding: 0 32px 0 10px; border: 1px solid var(--g200); border-radius: 8px;
+  appearance: none; -webkit-appearance: none; outline: none; cursor: pointer; text-overflow: ellipsis; font: inherit; color: var(--black);
+  background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 14px; }
+.proto-range-row select:hover { border-color: var(--g300); }
+.proto-range-row select:focus { border-color: var(--black); }
 .proto-edges { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 .proto-edges-head { font-size: 12px; font-weight: 600; color: var(--g700); }
 .proto-edges-head span { font-weight: 400; color: var(--g400); }

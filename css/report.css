@@ -72,6 +72,7 @@
 .wf-arrows { position: absolute; left: 0; top: 0; width: 1820px; height: 926px; overflow: visible; }
 .wf-arrows > path { fill: none; stroke: #9a9a9a; stroke-width: 3; stroke-dasharray: 12 8; }
 .wf-arrows marker path { fill: #9a9a9a; }
+.wf-arrows .wf-dot { fill: #9a9a9a; }
 .wf-arrows text { fill: #7d7d7d; font-size: 22px; font-weight: 600; }
 .wf-image:has(span) { border: 3px dashed #d4d4d8; border-radius: 24px; background: rgba(255, 255, 255, .6); }
 

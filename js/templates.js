@@ -187,48 +187,80 @@ function normalizeUrl(raw) {
 
 /* Wireflow diagram: the prototype's screens in columns by how many steps they are from the start
    screen, joined by dashed arrows (a shared trunk from each screen, then one branch per target).
-   A flow longer than `maxColumns` continues on a second row. Everything is scaled to fit the
-   1820 × 926 slot. */
+   With a screen range only those screens are drawn; "• • •" before or after them shows that the
+   flow goes on. A flow longer than `maxColumns` continues on a second row. Everything is scaled to
+   fit the 1820 × 926 slot. */
 // gapX: space between columns for the arrows, about half a screen wide, within [min, max].
-const FLOW_BOX = { width: 1820, height: 926, gapX: { ratio: 0.45, min: 70, max: 200 }, gapY: 40, rowGap: 70, maxColumns: 6 };
+// stub: room for a "• • •" marker and its arrow, added to gapX.
+const FLOW_BOX = { width: 1820, height: 926, gapX: { ratio: 0.45, min: 70, max: 200 }, gapY: 40, rowGap: 70, maxColumns: 6, stub: 60 };
 
-function flowDiagram({ screens, edges, start }) {
+// Screens shown (1-based, inclusive): the whole flow unless a range was chosen.
+function flowRange(flow) {
+  const count = flow.screens?.length || 0;
+  const from = Math.min(Math.max(1, flow.range?.from || 1), count);
+  const to = Math.min(Math.max(from, flow.range?.to || count), count);
+  return { from, to, count };
+}
+
+function flowDiagram(flow) {
+  const { screens, edges, start } = flow;
   const byId = Object.fromEntries(screens.map((s) => [s.id, s]));
-  // Columns: breadth-first from the start screen, in the order the connections were found.
-  const column = { [start]: 0 };
-  const columns = [[start]];
-  for (let c = 0; c < columns.length; c += 1) {
-    columns[c].forEach((id) => edges.filter((e) => e.from === id && byId[e.to] && !(e.to in column)).forEach((e) => {
-      column[e.to] = c + 1;
-      (columns[c + 1] ??= []).push(e.to);
-    }));
+  // Steps from the start screen, over the whole flow (so a range keeps the flow's own columns).
+  const depth = { [start]: 0 };
+  const queue = [start];
+  for (let i = 0; i < queue.length; i += 1) {
+    edges.filter((e) => e.from === queue[i] && byId[e.to] && !(e.to in depth)).forEach((e) => {
+      depth[e.to] = depth[queue[i]] + 1;
+      queue.push(e.to);
+    });
   }
-  const { width, height, gapY, rowGap, maxColumns } = FLOW_BOX;
+  const { from, to } = flowRange(flow);
+  const shownList = screens.slice(from - 1, to).map((s) => s.id);
+  const shown = new Set(shownList);
+  const byDepth = {};
+  shownList.forEach((id) => { (byDepth[depth[id] ?? 0] ??= []).push(id); });
+  const columns = Object.keys(byDepth).sort((a, b) => a - b).map((d) => byDepth[d]);
+  const column = {};
+  columns.forEach((ids, c) => ids.forEach((id) => { column[id] = c; }));
+  // Shown screens reached from hidden ones, and shown screens that lead on to hidden ones.
+  const unique = (ids) => [...new Set(ids)];
+  const comesFrom = unique(edges.filter((e) => byId[e.from] && !shown.has(e.from) && shown.has(e.to)
+    && (depth[e.from] ?? 0) < (depth[e.to] ?? 0)).map((e) => e.to));
+  const leadsOn = unique(edges.filter((e) => byId[e.to] && shown.has(e.from) && !shown.has(e.to)
+    && (depth[e.to] ?? 0) > (depth[e.from] ?? 0)).map((e) => e.from));
+
+  const { width, height, gapY, rowGap, maxColumns, stub } = FLOW_BOX;
   const perRow = columns.length > maxColumns ? Math.ceil(columns.length / 2) : columns.length;
   const rows = [columns.slice(0, perRow), columns.slice(perRow)].filter((r) => r.length);
   const bandHeight = (height - rowGap * (rows.length - 1)) / rows.length;
+  // Room for the markers: before the first column of the first row, after the last column of the last row.
+  const lead = (r) => (r === 0 && comesFrom.some((id) => column[id] === 0) ? 1 : 0);
+  const tail = (r) => (r === rows.length - 1 && leadsOn.some((id) => column[id] === columns.length - 1) ? 1 : 0);
 
   const colWidth = (ids) => Math.max(...ids.map((id) => byId[id].w));
   const rowWidth = (row) => row.reduce((sum, ids) => sum + colWidth(ids), 0);
-  const widest = rows.reduce((a, b) => (rowWidth(b) > rowWidth(a) ? b : a));
-  const gaps = widest.length - 1;
+  const slots = (r) => rows[r].length - 1 + lead(r) + tail(r); // gaps in the row, markers included
+  const widest = rows.reduce((a, _, r) => (rowWidth(rows[r]) > rowWidth(rows[a]) ? r : a), 0);
   const heightScale = Math.min(...columns.map((ids) => (bandHeight - gapY * (ids.length - 1)) / ids.reduce((sum, id) => sum + byId[id].h, 0)));
   // Long flows get narrower gaps, so the screens stay as large as possible.
   const { ratio, min, max } = FLOW_BOX.gapX;
-  const avgWidth = rowWidth(widest) / widest.length;
-  const firstScale = Math.min(width / (rowWidth(widest) + ratio * avgWidth * gaps), heightScale);
+  const avgWidth = rowWidth(rows[widest]) / rows[widest].length;
+  const stubs = (r) => stub * (lead(r) + tail(r));
+  const firstScale = Math.min((width - stubs(widest)) / (rowWidth(rows[widest]) + ratio * avgWidth * slots(widest)), heightScale);
   const gapX = Math.min(max, Math.max(min, ratio * avgWidth * firstScale));
-  const scale = Math.min(...rows.map((row) => (width - gapX * (row.length - 1)) / rowWidth(row)), heightScale);
+  const scale = Math.min(...rows.map((row, r) => (width - gapX * slots(r) - stubs(r)) / rowWidth(row)), heightScale);
 
   // Screen boxes in slot pixels. Rows start at the same left edge; the whole diagram is centered.
   const box = {};
-  const usedWidth = Math.max(...rows.map((row) => rowWidth(row) * scale + gapX * (row.length - 1)));
+  const fullWidth = (r) => rowWidth(rows[r]) * scale + gapX * slots(r) + stubs(r);
+  const usedWidth = Math.max(...rows.map((_, r) => fullWidth(r)));
   const usedHeight = rows.length * Math.max(...columns.map((ids) => ids.reduce((sum, id) => sum + byId[id].h * scale, 0) + gapY * (ids.length - 1)))
     + rowGap * (rows.length - 1);
   const rowHeight = (usedHeight - rowGap * (rows.length - 1)) / rows.length;
+  const left = (width - usedWidth) / 2 + (rows.some((_, r) => lead(r)) ? gapX + stub : 0);
   rows.forEach((row, r) => {
     const top = (height - usedHeight) / 2 + r * (rowHeight + rowGap);
-    let x = (width - usedWidth) / 2;
+    let x = left;
     row.forEach((ids) => {
       const cw = colWidth(ids) * scale;
       const colHeight = ids.reduce((sum, id) => sum + byId[id].h * scale, 0) + gapY * (ids.length - 1);
@@ -264,11 +296,31 @@ function flowDiagram({ screens, edges, start }) {
     return `<path d="${d}" marker-end="url(#wf-arrow)"/>${label}`;
   });
 
+  // "• • •" then an arrow into a screen reached from hidden screens; an arrow then "• • •" after
+  // a screen that leads on to hidden ones.
+  const dots = (cx, cy) => [-16, 0, 16].map((dx) => `<circle class="wf-dot" cx="${cx + dx}" cy="${cy}" r="5"/>`).join('');
+  const markers = [
+    // Only at the outer columns, where room was kept for them.
+    ...comesFrom.filter((id) => column[id] === 0).map((id) => {
+      const b = box[id];
+      const y = b.y + b.h / 2;
+      const cx = b.x - gapX - stub / 2;
+      return `${dots(cx, y)}<path d="M${cx + stub / 2} ${y} H${b.x - 9}" marker-end="url(#wf-arrow)"/>`;
+    }),
+    ...leadsOn.filter((id) => column[id] === columns.length - 1).map((id) => {
+      const a = box[id];
+      const y = a.y + a.h / 2;
+      const cx = a.right + gapX + stub / 2;
+      return `<path d="M${a.x + a.w} ${y} H${cx - stub / 2 - 9}" marker-end="url(#wf-arrow)"/>${dots(cx, y)}`;
+    }),
+  ];
+
   return `
     <svg class="wf-arrows" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
       <defs><marker id="wf-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
         <path d="M0 0 10 5 0 10z"/></marker></defs>
       ${arrows.join('')}
+      ${markers.join('')}
     </svg>
     ${Object.entries(box).map(([id, b]) => `
       <div class="wf-screen" style="left:${b.x}px; top:${b.y}px; width:${b.w}px; height:${b.h}px;

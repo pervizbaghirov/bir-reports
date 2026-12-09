@@ -9,6 +9,7 @@
 const FIGMA_API = 'https://api.figma.com/v1';
 const FIGMA_TOKEN_KEY = 'birReports.figmaToken';
 const FLOW_MAX_SCREENS = 16;
+const FLOW_RANGE_MIN = 3; // a flow with at least this many screens can show only some of them
 const FLOW_IMAGE_MAX = 1000; // longest side of a stored screen image, in px
 const NAVIGATIONS = ['NAVIGATE', 'SWAP', 'OVERLAY'];
 
@@ -292,6 +293,12 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   const el = document.createElement('div');
   el.className = 'proto-flow';
   const names = Object.fromEntries(flow.screens.map((s) => [s.id, s.name]));
+  const range = flowRange(flow);
+  const shown = new Set(flow.screens.slice(range.from - 1, range.to).map((s) => s.id));
+  // Arrow labels only for the arrows drawn (both screens shown); `i` keeps the index in flow.edges.
+  const edgesShown = flow.edges.map((e, i) => ({ ...e, i })).filter((e) => shown.has(e.from) && shown.has(e.to));
+  const screenOptions = (selected) => flow.screens.map((sc, i) => `
+    <option value="${i + 1}"${i + 1 === selected ? ' selected' : ''}>${i + 1} · ${escapeHtml(sc.name)}</option>`).join('');
   el.innerHTML = `
     <div class="proto-flow-head">
       <span class="proto-flow-title">
@@ -306,10 +313,19 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
         <span class="txt"></span>
         <button type="button" class="btn secondary proto-build">${flow.screens.length ? 'Rebuild' : 'Build wireflow'}</button>
       </div>` : ''}
-    ${flow.edges.length ? `
+    ${flow.screens.length >= FLOW_RANGE_MIN ? `
+      <div class="proto-range">
+        <div class="proto-edges-head">Screens shown <span>${range.from === 1 && range.to === range.count ? `all ${range.count}` : `${range.to - range.from + 1} of ${range.count}`}</span></div>
+        <div class="proto-range-row">
+          <select class="proto-from" aria-label="First screen shown">${screenOptions(range.from)}</select>
+          <span>to</span>
+          <select class="proto-to" aria-label="Last screen shown">${screenOptions(range.to)}</select>
+        </div>
+      </div>` : ''}
+    ${edgesShown.length ? `
       <div class="proto-edges">
         <div class="proto-edges-head">Arrow labels <span>optional</span></div>
-        ${flow.edges.map((e) => `
+        ${edgesShown.map((e) => `
           <label class="proto-edge">
             <span>${escapeHtml(names[e.from] || '?')} → ${escapeHtml(names[e.to] || '?')}</span>
             <input maxlength="${field.labelMax}" placeholder="Label, e.g. Verified">
@@ -369,9 +385,26 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   buildBtn?.addEventListener('click', build);
   $('.proto-remove', el)?.addEventListener('click', () => onChange(flows.filter((f) => f !== flow), true));
 
-  $$('.proto-edge input', el).forEach((input, i) => {
-    input.value = flow.edges[i].label;
-    input.addEventListener('input', () => { flow.edges[i].label = input.value; onChange(flows); });
+  $$('.proto-edge input', el).forEach((input, n) => {
+    const edge = flow.edges[edgesShown[n].i];
+    input.value = edge.label;
+    input.addEventListener('input', () => { edge.label = input.value; onChange(flows); });
+  });
+
+  // Screen range: picking a first screen after the last one (or the reverse) moves the other along.
+  const fromSelect = $('.proto-from', el);
+  const toSelect = $('.proto-to', el);
+  const setRange = (from, to) => {
+    flow.range = from === 1 && to === flow.screens.length ? null : { from, to };
+    onChange(flows, true);
+  };
+  fromSelect?.addEventListener('change', () => {
+    const from = Number(fromSelect.value);
+    setRange(from, Math.max(from, Number(toSelect.value)));
+  });
+  toSelect?.addEventListener('change', () => {
+    const to = Number(toSelect.value);
+    setRange(Math.min(to, Number(fromSelect.value)), to);
   });
   return el;
 }
