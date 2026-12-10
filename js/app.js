@@ -499,9 +499,7 @@ function fieldError(fieldDef, data) {
   if (field.type === 'prototype') {
     const flowError = (flow, i) => {
       const prefix = value.length > 1 ? `Flow ${i + 1}: ` : '';
-      if (!flow.url.trim()) return `${prefix}Enter the Figma prototype link`;
-      if (!parseFigmaUrl(flow.url)) return `${prefix}Enter a Figma link, for example, https://www.figma.com/proto/...`;
-      if (!flow.screens.length || flow.builtFrom !== flow.url) return `${prefix}Build the wireflow from the Figma link`;
+      if (!flow.screens.length) return `${prefix}Upload the .birflow file of the flow`;
       return '';
     };
     return value.map(flowError).find(Boolean) || '';
@@ -808,12 +806,6 @@ function createField(fieldDef, page, update) {
     });
   }
   refresh();
-  if (input.tokenField) {
-    const group = document.createElement('div');
-    group.className = 'field-group';
-    group.append(input.tokenField, wrap);
-    return group;
-  }
   return wrap;
 }
 

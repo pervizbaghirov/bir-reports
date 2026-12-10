@@ -275,23 +275,16 @@ svg { width: 14px; height: 14px; }
 .proto-status { display: flex; align-items: center; gap: 8px; }
 .proto-status .txt { flex: 1; font-size: 12px; color: var(--g500); line-height: 1.4; }
 .proto-status .txt.error { color: var(--red); }
-.proto-choose { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--g700); }
-.proto-choose select { height: 36px; padding: 0 32px 0 10px; border: 1px solid var(--g200); border-radius: 8px; appearance: none; -webkit-appearance: none; outline: none; cursor: pointer; font: inherit; color: var(--black);
-  background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 14px; }
-.proto-choose select:focus { border-color: var(--black); }
 .proto-status .btn { flex: none; height: 30px; font-size: 12px; }
+.proto-help { margin: 0 0 4px; font-size: 12px; line-height: 1.45; color: var(--g500); }
+.proto-help a { color: var(--black); text-decoration: underline; }
 .proto-flow.busy .proto-status .txt { color: var(--black); }
 .proto-flow.busy .proto-status .txt::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px;
   vertical-align: -1px; border: 2px solid var(--g300); border-top-color: var(--black); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .field-group { display: contents; }
-.proto-token-saved { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--g500); }
 .link-btn { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--g500); font-size: 11px; text-decoration: underline; }
 .link-btn:hover { color: var(--black); }
-.proto-token { padding: 10px; border-radius: 8px; background: var(--g100); }
-.proto-token p { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--g700); }
-.proto-token-row { display: flex; gap: 6px; }
-.proto-token-row input { flex: 1; min-width: 0; }
 .proto-range { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .proto-range-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--g500); }
 /* Own chevron with room on the right; black border on focus, like the text inputs */

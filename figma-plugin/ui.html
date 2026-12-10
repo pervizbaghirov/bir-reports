@@ -1,0 +1,107 @@
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font: 13px/1.45 Inter, -apple-system, system-ui, sans-serif; color: #000; background: #fff; }
+  h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  p { margin: 0 0 12px; color: #6b6b6b; }
+  label { display: block; margin-bottom: 6px; font-weight: 500; }
+  select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid #d4d4d4; border-radius: 8px; font: inherit; background: #fff; }
+  button { width: 100%; height: 38px; margin-top: 12px; border: 0; border-radius: 8px; background: #000; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { background: #bdbdbd; cursor: default; }
+  #status { min-height: 20px; margin-top: 10px; color: #6b6b6b; }
+  #status.error { color: #d32f2f; }
+  #status a { color: #000; text-decoration: underline; }
+  .empty { padding: 10px 12px; border: 1px dashed #d4d4d4; border-radius: 8px; color: #6b6b6b; }
+</style>
+
+<h1>Birreports Wireflow</h1>
+<p>Exports a prototype flow as a .birflow file. Upload it in Birreports on the Wireflow page.</p>
+<div id="pick"></div>
+<button id="export" disabled>Export flow</button>
+<div id="status"></div>
+
+<script>
+  const $ = (s) => document.querySelector(s);
+  let fileName = '';
+  let busy = false;
+
+  const setStatus = (text, error = false) => {
+    $('#status').textContent = text;
+    $('#status').classList.toggle('error', error);
+  };
+
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function showChoices(choices) {
+    const select = $('#flow');
+    const before = select ? select.value : '';
+    if (!choices.length) {
+      $('#pick').innerHTML = '<div class="empty">This page has no prototype flow. Add a flow starting point in Prototype mode, or select the first screen of the flow.</div>';
+    } else {
+      $('#pick').innerHTML = `<label for="flow">Flow</label><select id="flow">${choices
+        .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')}</select>`;
+      if (choices.some((c) => c.id === before)) $('#flow').value = before;
+    }
+    $('#export').disabled = busy || !choices.length;
+  }
+
+  // PNG bytes -> data URL, in chunks (a whole screen at once is too big for String.fromCharCode).
+  function dataUrl(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return `data:image/png;base64,${btoa(binary)}`;
+  }
+
+  const protoUrl = (flow) => (flow.fileKey
+    ? `https://www.figma.com/proto/${flow.fileKey}/${encodeURIComponent(flow.fileName || 'Prototype')}?page-id=${encodeURIComponent(flow.page)}&node-id=${encodeURIComponent(flow.start.replace(/:/g, '-'))}&starting-point-node-id=${encodeURIComponent(flow.start)}`
+    : '');
+
+  function download(flow) {
+    const file = {
+      format: 'birflow',
+      version: 1,
+      url: protoUrl(flow),
+      fileName: flow.fileName,
+      flowName: flow.flowName,
+      start: flow.start,
+      more: flow.more,
+      screens: flow.screens.map((s) => ({ id: s.id, name: s.name, w: s.w, h: s.h, image: dataUrl(s.bytes) })),
+      edges: flow.edges,
+    };
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(flow.flowName || 'flow').replace(/^Selected: /, '').replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'flow'}.birflow`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setStatus(`Saved ${a.download}: ${file.screens.length} screen${file.screens.length === 1 ? '' : 's'}, ${file.edges.length} arrow${file.edges.length === 1 ? '' : 's'}${flow.more ? ' (first 16 screens)' : ''}.`);
+  }
+
+  $('#export').addEventListener('click', () => {
+    const select = $('#flow');
+    if (!select) return;
+    busy = true;
+    $('#export').disabled = true;
+    setStatus('Reading the flow…');
+    parent.postMessage({ pluginMessage: { type: 'export', start: select.value, name: select.selectedOptions[0].textContent } }, '*');
+  });
+
+  onmessage = (e) => {
+    const msg = e.data.pluginMessage;
+    if (!msg) return;
+    if (msg.type === 'choices') {
+      fileName = msg.file;
+      showChoices(msg.choices);
+    } else if (msg.type === 'progress') {
+      setStatus(msg.text);
+    } else if (msg.type === 'flow') {
+      busy = false;
+      $('#export').disabled = false;
+      download(msg.flow);
+    } else if (msg.type === 'error') {
+      busy = false;
+      $('#export').disabled = false;
+      setStatus(msg.text, true);
+    }
+  };
+</script>

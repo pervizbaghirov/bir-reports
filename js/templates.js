@@ -1078,7 +1078,7 @@ const TEMPLATES = [
         type: 'prototype',
         max: 6,
         labelMax: 20,
-        hint: 'The wireflow is built from the prototype: its screens and the connections between them. Every flow gets a slide of its own.',
+        hint: 'The wireflow shows the screens of the prototype flow and the connections between them. Every flow gets a slide of its own.',
         default: [{ url: '', builtFrom: '', start: '', screens: [], edges: [] }], // more flows can be added, up to `max`
       },
       {

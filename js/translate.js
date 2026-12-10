@@ -12,7 +12,7 @@ const TRANSLATIONS = {
 
 // Values that are choices, not text (result colors), and keys that hold links, images or settings.
 const STATUS_VALUES = new Set(['success', 'challenging', 'fail']);
-const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|num|id|from|to|builtStart|choices|choicesFor|pick)$|(Fit|Visible)$/; // Wireflow: only arrow labels
+const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|num|id|from|to|builtStart|choices|choicesFor|pick|imported)$|(Fit|Visible)$/; // Wireflow: only arrow labels
 
 const isTranslatable = (value) => typeof value === 'string'
   && !STATUS_VALUES.has(value)
