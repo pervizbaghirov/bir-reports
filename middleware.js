@@ -83,7 +83,9 @@ function safeNext(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || /[\\\s]/.test(value) || value.startsWith('//')) return '/';
   try {
     const url = new URL(value, 'https://birreports.invalid');
-    return url.origin === 'https://birreports.invalid' ? url.pathname + url.search + url.hash : '/';
+    const path = url.pathname + url.search + url.hash;
+    // "/a/../..//evil.com" becomes "//evil.com" once resolved: checked again after resolving.
+    return url.origin === 'https://birreports.invalid' && !path.startsWith('//') && !path.includes('\\') ? path : '/';
   } catch {
     return '/';
   }
@@ -178,9 +180,11 @@ export default async function middleware(request) {
       const minutes = Math.ceil(locked / 60);
       return loginPage({ next, error: `Too many wrong attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, status: 429 });
     }
+    // Counted as a failure before checking, so attempts sent all at once can't slip past the limit;
+    // a right password clears the count.
+    noteFailure(address);
     const [userOk, passwordOk] = await Promise.all([sameText(form.get('user'), user), sameText(form.get('password'), password)]);
     if (!configured || !userOk || !passwordOk) {
-      noteFailure(address);
       await wait(FAILURE_DELAY_MS);
       return loginPage({ next, error: 'The username or password is incorrect.' });
     }

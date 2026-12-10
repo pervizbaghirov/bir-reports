@@ -105,12 +105,12 @@
 .rb-sheet { width: 1820px; background: #fff; }
 .rb-row { display: flex; }
 /* Figma draws strokes inside the box, so padding gives back the 1px borders to keep its row heights */
-.rb-cell { flex: 1; min-width: 0; display: flex; align-items: center; padding: 20px 16px 19px; border: solid #010101; border-width: 0 1px 1px 0; font-size: 18px; line-height: normal; overflow-wrap: break-word; }
+.rb-cell { flex: 1; min-width: 0; display: flex; align-items: center; padding: 20px 16px 19px; border: solid #010101; border-width: 0 1px 1px 0; font-size: 18px; line-height: normal; overflow-wrap: anywhere; } /* long words wrap too */
 .rb-first { flex: none; width: 275px; border-left-width: 1px; }
 .rb-head .rb-cell { justify-content: center; padding-top: 19px; border-top-width: 1px; line-height: 20px; text-align: center; }
 .rb-head .rb-first { border-top-left-radius: 16px; }
 .rb-result { padding: 0; }
-.rb-sheet.dense .rb-head .rb-cell:not(.rb-first) { padding-left: 4px; padding-right: 4px; font-size: 13px; line-height: 16px; overflow-wrap: anywhere; }
+.rb-sheet.dense .rb-head .rb-cell:not(.rb-first) { padding-left: 4px; padding-right: 4px; font-size: 15px; line-height: 18px; overflow-wrap: anywhere; }
 
 /* Task Results: two columns of numbered results, the circle colored by result */
 .tr-area { position: absolute; left: 50px; top: 164px; width: 1820px; height: 866px; display: flex; gap: 35px; }

@@ -59,8 +59,6 @@ async function figmaGet(path, attempt = 1) {
   return response.json();
 }
 
-// Start screen of the first flow (of the page in the link, if it names one). Only for links without
-// a screen in them: it reads the file's page list, which is slow for large files.
 // The prototype flows of a file ({ id, name } of each start screen): those of the page in the link,
 // else of every page. Reads only the page list, so nothing is downloaded before a flow is chosen.
 async function flowChoices(key, pageId) {
@@ -239,6 +237,12 @@ async function buildFlow(url, previous = {}, onStep = () => {}, startId = '') {
 
 /* ---------- Editor input ---------- */
 
+// Builds in progress, by flow: { step, started, key, start }. Kept outside the form, so leaving the
+// page and coming back still shows the build (and the same flow is never built twice at once).
+const activeBuilds = new Map();
+// The last build error of a flow, shown until its link changes or it is built again.
+const buildErrors = new WeakMap();
+
 const formatBuilt = (flow) => `${DEVICES[deviceOf(flow)].label} · ${flow.screens.length} screen${flow.screens.length === 1 ? '' : 's'}, ${flow.edges.length} arrow${flow.edges.length === 1 ? '' : 's'}`;
 const emptyFlow = () => ({ url: '', builtFrom: '', start: '', screens: [], edges: [] });
 
@@ -350,7 +354,7 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
         ${edgesShown.map((e) => `
           <label class="proto-edge">
             <span>${escapeHtml(names[e.from] || '?')} → ${escapeHtml(names[e.to] || '?')}</span>
-            <input maxlength="${field.labelMax}" placeholder="Label, e.g. Verified">
+            <input maxlength="${field.labelMax}" placeholder="Label, for example, Verified">
           </label>`).join('')}
       </div>` : ''}`;
 
@@ -362,6 +366,7 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   const setError = (text) => { setStatus(text); status?.classList.add('error'); };
   const idle = () => {
     status?.classList.remove('error');
+    if (buildErrors.has(flow)) return setError(buildErrors.get(flow));
     if (!flow.url.trim()) return setStatus('Paste the prototype link above.');
     if (flow.choices?.length > 1 && flow.choicesFor === flow.url && !flow.pick) return setStatus('Choose the flow to draw, then build it.');
     if (!flow.screens.length) return setStatus('Not built yet.');
@@ -370,12 +375,28 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   };
   idle();
 
-  let building = false;
+  // While this flow is being built: the spinner, the step and the seconds, read from activeBuilds.
+  const watchBuild = () => {
+    if (!activeBuilds.has(flow)) return;
+    buildBtn.disabled = true;
+    el.classList.add('busy');
+    let shown = false;
+    const tick = () => {
+      const entry = activeBuilds.get(flow);
+      shown ||= el.isConnected;
+      if (!entry || (shown && !el.isConnected)) { clearInterval(timer); return; } // done, or the form was redrawn
+      setStatus(`${entry.step}… ${Math.round((Date.now() - entry.started) / 1000)} s`);
+    };
+    const timer = setInterval(tick, 1000);
+    tick();
+  };
+  watchBuild();
+
   // Works out which flow to draw before anything is downloaded: the screen in the link, the only
   // flow of the file, or the one chosen in the picker. A flow that is already on the page is not
   // built twice.
   const prepare = async () => {
-    if (building) return;
+    if (activeBuilds.has(flow)) return;
     const link = parseFigmaUrl(flow.url);
     if (!link) return setError(flow.url.trim() ? 'This is not a Figma link. Copy the prototype link from Figma.' : 'Paste the prototype link above.');
     if (!figmaToken()) {
@@ -402,40 +423,38 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
     }
     const twin = current().findIndex((f) => f !== flow && f.builtFrom && parseFigmaUrl(f.url)?.key === link.key && f.builtStart === start);
     if (twin >= 0) return setError(`This flow is already on the page as Flow ${twin + 1}.`);
-    build(start);
+    const twinBuilding = current().findIndex((f) => f !== flow && activeBuilds.get(f)?.key === link.key && activeBuilds.get(f)?.start === start);
+    if (twinBuilding >= 0) return setError(`This flow is being built as Flow ${twinBuilding + 1}.`);
+    build(start, link.key);
   };
-  const build = async (startId) => {
-    if (building) return;
-    building = true;
-    buildBtn.disabled = true;
-    el.classList.add('busy');
-    const started = Date.now();
-    let step = 'Connecting to Figma';
-    const tick = () => setStatus(`${step}… ${Math.round((Date.now() - started) / 1000)} s`);
-    tick();
-    const timer = setInterval(tick, 1000);
+  const build = async (startId, key) => {
+    if (activeBuilds.has(flow)) return;
+    const entry = { step: 'Connecting to Figma', started: Date.now(), key, start: startId };
+    activeBuilds.set(flow, entry);
+    buildErrors.delete(flow);
+    watchBuild();
     try {
-      const built = await buildFlow(flow.url, flow, (text) => { step = text; tick(); }, startId);
+      const built = await buildFlow(flow.url, flow, (text) => { entry.step = text; }, startId);
       if (!current().includes(flow)) return; // the flow was removed meanwhile
       // A link changed while building stays: the wireflow is from the old link, so it asks to rebuild.
       const urlNow = flow.url;
       Object.assign(flow, built, { url: urlNow });
+      activeBuilds.delete(flow);
       onChange(current(), true);
       showToast(`Wireflow built: ${formatBuilt(built)}`);
     } catch (e) {
       console.error(e);
-      setError(e.message);
-      buildBtn.disabled = false;
+      activeBuilds.delete(flow);
+      buildErrors.set(flow, e.message);
+      if (current().includes(flow)) onChange(current(), true); // the form shows the error (also if it was redrawn)
       if (/token/.test(e.message)) showToast(e.message, 5000);
     } finally {
-      clearInterval(timer);
-      el.classList.remove('busy');
-      building = false;
+      activeBuilds.delete(flow);
     }
   };
   const needsBuild = () => parseFigmaUrl(flow.url) && flow.url !== flow.builtFrom;
 
-  urlInput.addEventListener('input', () => { flow.url = urlInput.value; onChange(flows); idle(); });
+  urlInput.addEventListener('input', () => { flow.url = urlInput.value; buildErrors.delete(flow); onChange(flows); idle(); });
   urlInput.addEventListener('change', () => {
     const normalized = normalizeUrl(urlInput.value);
     if (normalized && normalized !== urlInput.value) { urlInput.value = flow.url = normalized; onChange(flows); }

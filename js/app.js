@@ -196,7 +196,7 @@ let persisting = Promise.resolve();
 function persist() {
   persisting = persisting.then(async () => {
     const fresh = [];
-    const json = JSON.stringify(state, (key, value) => {
+    const serialize = () => JSON.stringify(state, (key, value) => {
       if (!imageStoreOk || typeof value !== 'string' || value.length < IMAGE_MIN_LENGTH || !value.startsWith('data:image/')) return value;
       let ref = imageRefs.get(value);
       if (!ref) {
@@ -206,6 +206,7 @@ function persist() {
       }
       return ref;
     });
+    let json = serialize();
     if (fresh.length) {
       try {
         await imageTx('readwrite', (store) => fresh.forEach(([ref, image]) => store.put(image, ref)));
@@ -213,9 +214,7 @@ function persist() {
         console.warn('Images could not be stored in IndexedDB; keeping them in localStorage', e);
         imageStoreOk = false;
         fresh.forEach(([, image]) => imageRefs.delete(image));
-        persisting = Promise.resolve();
-        persist();
-        return;
+        json = serialize(); // images inline again
       }
     }
     try {
@@ -242,22 +241,16 @@ async function restoreImages() {
     return;
   }
   const used = new Set();
-  state.pages = mapStrings(state.pages, (value) => {
+  const restore = (value) => {
     if (!IMAGE_REF.test(value)) return value;
     const image = stored.get(value);
     if (!image) return '';
     used.add(value);
     imageRefs.set(image, value);
     return image;
-  });
-  state.uploads = mapStrings(state.uploads, (value) => {
-    if (!IMAGE_REF.test(value)) return value;
-    const image = stored.get(value);
-    if (!image) return '';
-    used.add(value);
-    imageRefs.set(image, value);
-    return image;
-  });
+  };
+  state.pages = mapStrings(state.pages, restore);
+  state.uploads = mapStrings(state.uploads, restore);
   const unused = [...stored.keys()].filter((key) => !used.has(key));
   if (unused.length) imageTx('readwrite', (store) => unused.forEach((key) => store.delete(key))).catch(() => {});
 }
@@ -270,7 +263,7 @@ function setSaveWarning(on) {
   bar = document.createElement('div');
   bar.id = 'saveWarning';
   bar.setAttribute('role', 'alert');
-  bar.textContent = 'Not saved: the browser storage is full. Remove some flows or screenshots, or download the PDF before closing the page.';
+  bar.textContent = 'Not saved: the browser could not store the report. Download the PDF before closing the page.';
   document.body.append(bar);
 }
 
@@ -301,11 +294,31 @@ function pageHtml(page, pages = state.pages) {
   return slidesOf(t, pageData(page, pages)).map((data) => `<div class="page" data-id="${page.id}">${t.render(data)}</div>`).join('');
 }
 
-function renderPreview() {
-  $('#preview').innerHTML = state.pages.map((page) => pageHtml(page)).join('');
+// Draws all slides, or only those of `pages` (in place) when just they changed.
+function renderPreview(pages) {
+  const preview = $('#preview');
+  if (!pages) {
+    preview.innerHTML = state.pages.map((page) => pageHtml(page)).join('');
+  } else {
+    pages.forEach((page) => {
+      const old = $$(`.page[data-id="${page.id}"]`, preview);
+      if (!old.length) return;
+      const box = document.createElement('div');
+      box.innerHTML = pageHtml(page);
+      old[0].before(...box.children);
+      old.forEach((el) => el.remove());
+    });
+  }
   $$('#preview .page').forEach((el) => el.classList.toggle('selected', el.dataset.id === state.selected));
-  fitText($('#preview'));
+  fitText(pages ? { querySelectorAll: (sel) => pages.flatMap((page) => $$(`.page[data-id="${page.id}"] ${sel}`, preview)) } : preview);
 }
+
+// The pages whose slides change with `page`: itself and the pages generated from it. Wireflow and
+// Detailed Information pages share the screen list, so a change there redraws everything.
+const SHARED_TEMPLATES = ['wireflow', 'detailedInfo1', 'detailedInfo2'];
+const affectedPages = (page) => (SHARED_TEMPLATES.includes(page.tpl)
+  ? null
+  : [page, ...state.pages.filter((p) => TEMPLATE_BY_ID[p.tpl].linkedTo === page.tpl)]);
 
 // Shrinks [data-fit] text 1px at a time from its designed size until it fits on one line, and cuts
 // [data-clamp] text that is taller than its box (see clampText).
@@ -353,7 +366,6 @@ function fitText(root) {
     }
   });
 }
-document.fonts.ready.then(() => render()); // text fitting and measuring need the real font
 
 // Text taller than its box (max-height) loses words from the end until it fits, and ends with "…".
 function clampText(el) {
@@ -381,14 +393,22 @@ function clampText(el) {
   if (end && !end.textContent.endsWith('…')) end.textContent = `${end.textContent.trimEnd()}…`;
 }
 
+// Slides per page, kept until the page (or one it depends on) changes: counting means laying out
+// the content, which is too slow to redo for every page on every key press.
+const slideCounts = new Map();
+const slideCountOf = (p) => {
+  if (!slideCounts.has(p.id)) slideCounts.set(p.id, slidesOf(TEMPLATE_BY_ID[p.tpl], pageData(p)).length);
+  return slideCounts.get(p.id);
+};
+
 function renderList() {
   $('#pageList').innerHTML = state.pages.map((p, i) => {
-    const slideCount = slidesOf(TEMPLATE_BY_ID[p.tpl], pageData(p)).length;
+    const slideCount = slideCountOf(p);
     return `
     <div class="page-item${p.id === state.selected ? ' active' : ''}" data-id="${p.id}" draggable="${!isFixed(p)}" title="${TEMPLATE_BY_ID[p.tpl].name}">
       <span class="num">${i + 1}</span>
       <span class="name">${TEMPLATE_BY_ID[p.tpl].name}</span>
-      ${slideCount > 1 ? `<span class="slides" title="Content continues on extra slides">${slideCount} slides</span>` : ''}
+      ${slideCount > 1 ? `<span class="slides" title="Content continues on ${slideCount} slides">×${slideCount}</span>` : ''}
       ${pageShowsErrors(p) ? `<span class="warn" title="This page has empty or invalid fields">${ICONS.alert}</span>` : ''}
       ${isProtected(p) ? `<span class="lock" title="${isPermanent(p) ? 'Fixed page: it cannot be moved or deleted' : 'Protected page'}">${ICONS.lock}</span>` : ''}
       ${isLinked(p) ? `<span class="lock" title="Generated from the ${pageLabel(sourcePage(p))} page">${ICONS.lock}</span>` : ''}
@@ -412,7 +432,9 @@ function renderEditor() {
   const t = TEMPLATE_BY_ID[page.tpl];
   const update = (key, value, rerenderEditor = false) => {
     page.data[key] = value;
-    renderPreview();
+    const pages = affectedPages(page);
+    if (pages) pages.forEach((p) => slideCounts.delete(p.id)); else slideCounts.clear();
+    renderPreview(pages || undefined);
     renderList();
     save();
     if (rerenderEditor) renderEditor();
@@ -434,6 +456,7 @@ function renderEditor() {
 }
 
 function render() {
+  slideCounts.clear();
   arrangePages();
   if (!state.pages.some((p) => p.id === state.selected)) state.selected = state.pages[0]?.id;
   renderList();
@@ -444,7 +467,7 @@ function render() {
 
 function select(id, { scroll = true } = {}) {
   // The layout board's selection and large view belong to the page they were made on.
-  if (state.selected !== id) { board.selected = null; board.expanded = false; }
+  if (state.selected !== id) { board.selected = null; board.expanded = false; board.tool = 'move'; }
   if (state.selected && state.selected !== id) revealedPages.add(state.selected);
   state.selected = id;
   render();
@@ -499,7 +522,11 @@ function fieldError(fieldDef, data) {
     if (field.total && tableTotal(value) !== field.total) return `The values must add up to ${field.total}% (now ${tableTotal(value)}%)`;
     return '';
   }
-  if (field.format === 'date' && String(value ?? '').trim() && !isValidDate(value)) return 'Enter the date as DD.MM.YYYY, for example, 08.12.2026';
+  if (field.format === 'date' && String(value ?? '').trim() && !isValidDate(value)) {
+    return /^\d{2}\.\d{2}\.\d{4}$/.test(String(value).trim())
+      ? 'This date does not exist. Check the day and the month.'
+      : 'Enter the date as DD.MM.YYYY, for example, 08.12.2026';
+  }
   if (field.type === 'screens') {
     const count = value.filter(screenById).length;
     if (count < field.min) return `Choose 1 to ${field.max} screens`;
@@ -573,6 +600,8 @@ function rainbowSheetError(field, sheet, index, count) {
   if (sheet.participants.some((p) => !p.info.trim())) return `${name}fill in the information for every participant`;
   if (!sheet.tasks.length) return `${name}add at least 1 task`;
   if (sheet.tasks.some((t) => !t.text.trim())) return `${name}fill in every task`;
+  const tall = sheet.tasks.findIndex((t) => rbTaskLines(t.text) > RB_TASK_MAX_LINES);
+  if (tall >= 0) return `${name}task ${tall + 1} can be at most ${RB_TASK_MAX_LINES} lines on the slide`;
   if (sheet.tasks.some((t) => t.results.some((r) => !RAINBOW_STATUSES[r]))) return `${name}choose a result color for every participant and task`;
   return '';
 }
@@ -631,6 +660,17 @@ function richTextLimitNote(field, html) {
 }
 
 /* ---------- "Limit reached" notes under inputs ---------- */
+
+// A note when the text is wider than its slot on the slide, where it would end with "…".
+function watchTextWidth(input, { font, width }, anchor) {
+  const note = createLimitNote();
+  anchor.after(note);
+  const update = () => setLimitNote(note, textWidth(input.value, font) > width
+    ? 'Too wide for the slide: it will end with …'
+    : '');
+  input.addEventListener('input', update);
+  update();
+}
 
 function createLimitNote() {
   const note = document.createElement('div');
@@ -704,6 +744,10 @@ function createField(fieldDef, page, update) {
     }, () => data[field.key]);
   } else if (field.type === 'table') {
     input = createTableInput(field, data, (value, structural) => {
+      if (field.prunes) {
+        const keep = new Set(value.map((row) => `v_${row.id}`));
+        (data[field.prunes] || []).forEach((row) => Object.keys(row).forEach((k) => { if (k.startsWith('v_') && !keep.has(k)) delete row[k]; }));
+      }
       update(field.key, value, structural);
       if (!structural) refresh();
     });
@@ -751,6 +795,7 @@ function createField(fieldDef, page, update) {
     wrap.append(input);
   }
   if (field.type === 'text' && field.max && shown) watchCharLimit(input, { anchor: input.closest('.input-toggle') || input });
+  if (field.fitWidth && shown) watchTextWidth(input, field.fitWidth, input.closest('.input-toggle') || input);
   wrap.insertAdjacentHTML('beforeend', '<div class="error-text"></div>');
   if (field.hint) wrap.insertAdjacentHTML('beforeend', `<div class="hint">${field.hint}</div>`);
   // Single-input fields are marked as a whole; composite fields mark their own inputs (see trackPart).
@@ -867,18 +912,52 @@ function createRichTextInput(field, value, onChange) {
   });
   editor.addEventListener('keyup', syncToolbar);
   editor.addEventListener('mouseup', syncToolbar);
+  const tooLongToast = () => showToast(field.maxLines
+    ? `${field.label}: at most ${field.maxLines} lines on the slide`
+    : `${field.label}: the text does not fit on the slide`);
+  const fitsNow = () => richTextUsage(field, sanitizeRichText(editor.innerHTML)) <= 1;
+  // Pasted text goes in as far as it fits: the longest start of it that still fits the slide.
+  let pasting = false;
   editor.addEventListener('paste', (e) => {
     e.preventDefault();
-    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+    const text = e.clipboardData.getData('text/plain');
+    pasting = true;
+    document.execCommand('insertText', false, text);
+    if (!fitsNow() && lastFits) {
+      document.execCommand('undo');
+      let lo = 0;
+      let hi = text.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        document.execCommand('insertText', false, text.slice(0, mid));
+        const fits = fitsNow();
+        document.execCommand('undo');
+        if (fits) lo = mid; else hi = mid - 1;
+      }
+      if (lo) document.execCommand('insertText', false, text.slice(0, lo));
+      tooLongToast();
+    }
+    pasting = false;
+    editor.dispatchEvent(new Event('input'));
   });
-  editor.addEventListener('input', () => {
+  editor.addEventListener('input', (e) => {
+    if (pasting) return;
     const html = sanitizeRichText(editor.innerHTML);
     const fits = richTextUsage(field, html) <= 1;
     if (!fits && lastFits) {
-      document.execCommand('undo');
-      showToast(field.maxLines
-        ? `${field.label}: at most ${field.maxLines} lines on the slide`
-        : `${field.label}: the text does not fit on the slide`);
+      // Typing over the limit takes back only the characters (or line break) just typed. The
+      // browser's undo would take back a whole run of typing, words that fit included.
+      // Run just after this event: an edit command started inside another one would be ignored.
+      const { inputType, data } = e;
+      queueMicrotask(() => {
+        if (['insertText', 'insertParagraph', 'insertLineBreak'].includes(inputType)) {
+          const count = inputType === 'insertText' ? Math.max(1, (data || '').length) : 1;
+          for (let i = 0; i < count; i += 1) document.execCommand('delete');
+        } else {
+          document.execCommand('undo');
+        }
+      });
+      tooLongToast();
       return;
     }
     lastFits = fits;
@@ -1091,6 +1170,14 @@ function createRainbowInput(field, sheets, onChange, parts) {
     $$('.rb-task-top textarea', card).forEach((input, t) => {
       input.value = sheet.tasks[t].text;
       input.addEventListener('input', () => {
+        // A task can take at most RB_TASK_MAX_LINES lines in its cell on the slide.
+        if (rbTaskLines(input.value) > RB_TASK_MAX_LINES && rbTaskLines(sheet.tasks[t].text) <= RB_TASK_MAX_LINES) {
+          const caret = input.selectionStart - (input.value.length - sheet.tasks[t].text.length);
+          input.value = sheet.tasks[t].text;
+          input.setSelectionRange(caret, caret);
+          showToast(`Task ${t + 1}: at most ${RB_TASK_MAX_LINES} lines on the slide`);
+          return;
+        }
         sheet.tasks[t].text = input.value;
         $$('.rb-color-task span:last-child', card)[t].textContent = input.value || `Task ${t + 1}`;
         onChange(sheets);
@@ -1387,6 +1474,24 @@ function createTableInput(field, data, onChange) {
       ${rows.map((_, i) => `<div class="tbl-row" data-row="${i}">${grip}${columns.map(cell).join('')}${remove}</div>`).join('')}
       ${more}`;
   }
+
+  // Cells that keep the table from being valid, outlined once the field shows its errors.
+  const markBad = () => {
+    const totalOff = field.total && tableTotal(rows) !== field.total;
+    $$('[data-row]', el).forEach((rowEl) => {
+      const row = rows[Number(rowEl.dataset.row)];
+      $$('input[data-col]', rowEl).forEach((input) => {
+        const col = columns.find((c) => c.key === input.dataset.col);
+        const cell = row[col.key];
+        const bad = col.type === 'number'
+          ? !(cell !== '' && Number(cell) >= 0 && Number(cell) <= 100) || (totalOff && col.key === 'value')
+          : (!col.optional && !String(cell ?? '').trim()) || (col.max && String(cell ?? '').length > col.max);
+        input.classList.toggle('bad', !!bad);
+      });
+    });
+  };
+  el.addEventListener('input', markBad);
+  queueMicrotask(markBad);
 
   $$('[data-row]', el).forEach((rowEl) => {
     const row = rows[Number(rowEl.dataset.row)];
@@ -2092,7 +2197,8 @@ $('#btnPdf').addEventListener('click', () => {
 
 // Claude's pasted replies, kept while the page is open so closing the dialog loses nothing.
 const translationReplies = { en: '', az: '' };
-const shortenedReplies = { en: '', az: '' }; // Claude's replies to "shorten these", by language
+const shortenedReplies = { en: '', az: '' };
+const TOO_LONG_ERROR = 'Some translations are too long for their slides. Shorten them below.'; // Claude's replies to "shorten these", by language
 const chosenVersions = () => $$('#pdfVersions input:checked').map((box) => box.value);
 
 // One step per translated version: copy the request for Claude, paste the reply back.
@@ -2152,6 +2258,14 @@ function checkTranslationLength(lang) {
   box.hidden = !items.length;
   box.translated = translated;
   box.items = items;
+  if (!items.length) {
+    // Shortened enough: the earlier "too long" error under the reply goes away.
+    const field = $(`#reply-${lang}`)?.closest('.field');
+    if (field && $('.error-text', field).textContent === TOO_LONG_ERROR) {
+      field.classList.remove('invalid');
+      $('.error-text', field).textContent = '';
+    }
+  }
   if (items.length) {
     $('.shorten-text', box).textContent = `${items.length === 1 ? 'One translation is' : `${items.length} translations are`} too long for the slide:`;
     $('.shorten-list', box).innerHTML = items.map((item) => `<li>${escapeHtml(item.where)} <span>${item.length}/${item.max}</span></li>`).join('');
@@ -2221,7 +2335,7 @@ function pdfVersions(name) {
     // Every translated text must fit its slide before the PDF is made.
     if (checkTranslationLength(version).length) {
       const field = $(`#reply-${version}`).closest('.field');
-      $('.error-text', field).textContent = 'Some translations are too long for their slides. Shorten them below.';
+      $('.error-text', field).textContent = TOO_LONG_ERROR;
       field.classList.add('invalid');
       valid = false;
       return null;
@@ -2260,5 +2374,6 @@ $('#pdfForm').addEventListener('submit', async (e) => {
 /* ---------- Init ---------- */
 
 document.documentElement.style.setProperty('--zoom', state.zoom);
-// The images come back from IndexedDB first; the page is drawn once they are in place.
-restoreImages().finally(render);
+// The page is drawn once the images are back from IndexedDB and the fonts have loaded (text
+// fitting and measuring need the real font).
+Promise.allSettled([restoreImages(), document.fonts.ready]).then(() => render());

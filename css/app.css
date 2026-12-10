@@ -56,7 +56,7 @@ svg { width: 14px; height: 14px; }
 .page-item.dragging { opacity: .35; }
 .page-item .num { width: 16px; flex: none; text-align: right; font-size: 11px; font-weight: 600; color: var(--g400); }
 .page-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.page-item .slides { flex: none; padding: 1px 6px; border-radius: 5px; background: var(--g100); color: var(--g500); font-size: 10px; font-weight: 600; }
+.page-item .slides { flex: none; padding: 1px 5px; border-radius: 5px; background: var(--g100); color: var(--g500); font-size: 10px; font-weight: 600; }
 .page-item.active .slides { background: var(--g700); color: var(--g300); }
 .page-item .warn { display: grid; color: var(--red); }
 .page-item .lock { display: grid; opacity: .4; }
@@ -94,6 +94,9 @@ svg { width: 14px; height: 14px; }
 .field.invalid > input, .field.invalid > textarea, .field.invalid > .input-toggle input,
 .field.invalid > .rt-wrap .rt,
 .field input.bad, .field textarea.bad, .field select.bad, .rt-wrap.bad .rt { border-color: var(--red); }
+/* Table cells: marked as they are typed, but red only once the field shows its errors */
+.field .tbl input.bad { border-color: var(--g200); }
+.field.invalid .tbl input.bad { border-color: var(--red); }
 .field .link-inputs input.bad { background: #fef2f2; }
 .status-picker.bad button, .rb-chip.bad { border-color: var(--red); }
 .error-text { display: none; margin-top: 5px; font-size: 11px; color: var(--red); }

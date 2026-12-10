@@ -234,12 +234,16 @@ function flowRange(flow) {
 // The cut is in the text, so the PDF shows the same.
 const WF_LABEL_FONT = '600 22px Inter'; // .wf-arrows text
 let measureCanvas;
-function fitLine(text, width, font) {
+// Width in px of one line of `text` in a CSS `font` (e.g. '600 24px Inter').
+function textWidth(text, font) {
   measureCanvas ??= document.createElement('canvas').getContext('2d');
   measureCanvas.font = font;
-  if (measureCanvas.measureText(text).width <= width) return text;
+  return measureCanvas.measureText(String(text ?? '')).width;
+}
+function fitLine(text, width, font) {
+  if (textWidth(text, font) <= width) return text;
   let cut = text;
-  while (cut.length > 1 && measureCanvas.measureText(`${cut.trimEnd()}…`).width > width) cut = cut.slice(0, -1);
+  while (cut.length > 1 && textWidth(`${cut.trimEnd()}…`, font) > width) cut = cut.slice(0, -1);
   return `${cut.trimEnd()}…`;
 }
 
@@ -701,12 +705,12 @@ function pieChart(d, { donut = false } = {}) {
     </svg>
     ${donut && isShown(d, { key: 'center' }) && d.center?.trim() ? `
       <div class="ch-center" style="left:${cx - inner}px; top:${cy - inner}px; width:${inner * 2}px; height:${inner * 2}px">
-        <p data-fit-lines="3" data-fit-min="12" style="width:${inner * 1.5}px">${escapeHtml(d.center)}</p>
+        <p data-fit-lines="3" data-fit-min="14" style="width:${inner * 1.5}px">${escapeHtml(d.center)}</p>
       </div>` : ''}`;
 }
 
 const sliceColumns = [
-  { key: 'label', label: 'Legend', type: 'text', max: 28, placeholder: 'Name' }, // what fits on one legend line
+  { key: 'label', label: 'Legend', errorLabel: 'name', type: 'text', max: 28, placeholder: 'Name' }, // what fits on one legend line
   { key: 'value', label: 'Value, %', type: 'number' },
 ];
 const sliceField = (defaults) => ({
@@ -725,7 +729,7 @@ const pieRender = (donut) => (d) => `
   ${pieChart(d, { donut })}`;
 
 /* Grouped bars: one group per category, one bar per series, with a value axis on the left and the
-   series legend below. The axis runs from 0 to a round number above the largest value. */
+   series legend below. The axis always runs from 0 to 100%. */
 const GB = { x: 200, top: CH_TOP + 20, ticks: 5, bar: 44, minPlot: 600, sideGap: 60, legendItem: 280, legendRow: 34, legendGap: 14, legendColGap: 48 };
 // Room under the axis: the group names, then the legend, wrapping onto more rows within the chart's width.
 const gbLegendHeight = (n, width) => {
@@ -924,6 +928,16 @@ function paginateTaskInfos(infos, wide) {
 const RB_AREA_HEIGHT = 886; // 1080 − 144 top − 50 bottom margin
 const RB_SHEET_GAP = 40;
 const RB_MAX_PARTICIPANTS = 20;
+const RB_TASK_MAX_LINES = 4;
+
+// Lines a task's text takes in its cell on the slide (long words wrap too).
+function rbTaskLines(text) {
+  if (!String(text ?? '').trim()) return 0;
+  const cell = (t) => `<div class="rb-row"><div class="rb-cell rb-first rb-task">${escapeHtml(t)}</div></div>`;
+  const padding = measureHeight(cell('A')) - measureHeight(`<div class="rb-row"><div class="rb-cell rb-first rb-task" style="padding:0; border:0">A</div></div>`);
+  const line = measureHeight(cell('A')) - padding;
+  return Math.round((measureHeight(cell(text)) - padding) / line);
+}
 
 const newRainbowTask = (participants) => ({ text: '', results: Array(participants).fill('') });
 const newRainbowSheet = () => ({ link: '', participants: [], tasks: [newRainbowTask(0)] }); // participant count is chosen first
@@ -1032,9 +1046,9 @@ const TEMPLATES = [
     protected: true,
     permanent: true,
     fields: [
-      { key: 'title', label: 'Task name', type: 'text', placeholder: 'Enter the task name', max: 35 },
-      { key: 'subtitle', label: 'Report type', type: 'text', placeholder: 'Enter the report type', max: 38 },
-      ...COVER_META.map((m) => ({ ...m, type: 'text' })),
+      { key: 'title', label: 'Task name', type: 'text', placeholder: 'Enter the task name', max: 35, fitWidth: { font: '700 96px Inter', width: 1700 } },
+      { key: 'subtitle', label: 'Report type', type: 'text', placeholder: 'Enter the report type', max: 38, fitWidth: { font: '600 72px Inter', width: 1700 } },
+      ...COVER_META.map((m) => ({ ...m, type: 'text', fitWidth: { font: '600 24px Inter', width: 395 } })),
     ],
     render: (d) => `
       <div class="slide-panel cover">
@@ -1304,8 +1318,8 @@ const TEMPLATES = [
     name: 'Chart: Donut',
     fields: [
       ...chartTextFields(pieSide),
-      // Up to 3 lines in the hole: the font shrinks from 64px to 12px as the text grows, then it ends with "…".
-      { key: 'center', label: 'Center text', type: 'text', max: 40, toggle: true, placeholder: 'e.g. 100%', default: '' },
+      // Up to 3 lines in the hole: the font shrinks from 64px to 14px as the text grows, then it ends with "…".
+      { key: 'center', label: 'Center text', type: 'text', max: 40, toggle: true, placeholder: 'For example, 100%', default: '' },
       sliceField(emptySlices()),
     ],
     render: pieRender(true),
@@ -1317,6 +1331,7 @@ const TEMPLATES = [
       ...chartTextFields((data) => ({ width: gbLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
       {
         key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, rerender: true, rowIds: true,
+        prunes: 'categories', // a removed series' values are removed from the groups too
         columns: [{ key: 'name', label: 'Name (in the legend)', errorLabel: 'name', type: 'text', max: 15, placeholder: 'Name' }],
         default: [{ id: 's1', name: '' }],
       },

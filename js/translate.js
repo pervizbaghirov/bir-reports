@@ -67,7 +67,7 @@ function translationRequest(language, pages) {
     'Rules:',
     `- Every value must end up in ${TRANSLATIONS[language].target}. Values already in that language are edited into a formal, academic style.`,
     '- Keep the meaning exactly. Do not add, remove or summarize anything.',
-    '- Keep personal names, product and brand names (e.g. Birbank, Figma, Useberry), numbers, percentages and dates unchanged.',
+    '- Keep personal names, product and brand names (such as Birbank, Figma, Useberry), numbers, percentages and dates unchanged.',
     '- Keep the HTML tags (<p>, <b>, <ul>, <li>, <br>) and line breaks exactly where they are; translate only the text between them.',
     '- Every value must fit its slide: keep each translation about as long as the original.',
     ...(limitLines.length ? ['- These values have a hard character limit:', ...limitLines] : []),
