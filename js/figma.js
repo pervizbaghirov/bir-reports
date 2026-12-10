@@ -37,6 +37,9 @@ function parseFigmaUrl(raw) {
   return { key, start: nodeId('starting-point-node-id') || nodeId('node-id'), page: nodeId('page-id') };
 }
 
+// The start screen named in a link, if it names one (a link to a whole page or file does not).
+const linkStart = (link) => (link.start && link.start !== link.page ? link.start : '');
+
 // Figma's own server errors (5xx) are often momentary: such requests are tried up to 3 times.
 async function figmaGet(path, attempt = 1) {
   let response;
@@ -58,12 +61,14 @@ async function figmaGet(path, attempt = 1) {
 
 // Start screen of the first flow (of the page in the link, if it names one). Only for links without
 // a screen in them: it reads the file's page list, which is slow for large files.
-async function firstFlowStart(key, pageId) {
+// The prototype flows of a file ({ id, name } of each start screen): those of the page in the link,
+// else of every page. Reads only the page list, so nothing is downloaded before a flow is chosen.
+async function flowChoices(key, pageId) {
   const { document: doc } = await figmaGet(`/files/${key}?depth=1`);
-  const page = doc.children.find((p) => p.id === pageId && p.flowStartingPoints?.length)
-    || doc.children.find((p) => p.flowStartingPoints?.length);
-  if (!page) throw new Error('This file has no prototype flow. In Figma, open the prototype of a flow and copy its link.');
-  return page.flowStartingPoints[0].nodeId;
+  const page = doc.children.find((pg) => pg.id === pageId && pg.flowStartingPoints?.length);
+  const points = (page ? [page] : doc.children).flatMap((pg) => pg.flowStartingPoints || []);
+  if (!points.length) throw new Error('This file has no prototype flow. In Figma, open the prototype of a flow and copy its link.');
+  return points.map((fp) => ({ id: fp.nodeId, name: fp.name || 'Flow' }));
 }
 
 // Screens a screen leads to (clicks that navigate to, swap to or open another screen),
@@ -156,14 +161,13 @@ const screenAround = (screens, box) => {
 // Reads the prototype and returns the new field value. Arrow labels written before are kept.
 // Only the flow's own screens are downloaded, one step away from the start at a time, so even
 // very large Figma files are quick. onStep(text) reports progress.
-async function buildFlow(url, previous = {}, onStep = () => {}) {
+// `startId`: the start screen of the flow chosen in the file.
+async function buildFlow(url, previous = {}, onStep = () => {}, startId = '') {
   const link = parseFigmaUrl(url);
   if (!link) throw new Error('This is not a Figma link.');
-  let start = link.start;
-  if (!start || start === link.page) {
-    onStep('Finding the flow in the file');
-    start = await firstFlowStart(link.key, link.page);
-  }
+  let start = startId || linkStart(link);
+  if (!start) throw new Error('Choose the flow to draw.');
+  const builtStart = start;
 
   // The page's screens (frames on the page or in its sections), only their outlines: a click can
   // lead to a part of a screen (e.g. a card inside it), which then counts as that screen.
@@ -230,7 +234,7 @@ async function buildFlow(url, previous = {}, onStep = () => {}) {
     onStep(`Loading screen images: ${loaded} of ${order.length}`);
     return { id, name: all[id].name, w: view.w, h: view.h, image };
   }));
-  return { url, builtFrom: url, start, device, screens, edges, more };
+  return { url, builtFrom: url, builtStart, start, device, screens, edges, more };
 }
 
 /* ---------- Editor input ---------- */
@@ -319,11 +323,18 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
       ${flows.length > 1 ? `<button type="button" class="icon-btn proto-remove" title="Remove flow">${ICONS.trash}</button>` : ''}
     </div>
     <input class="proto-url" placeholder="https://www.figma.com/proto/..." inputmode="url">
-    ${figmaToken() ? `
-      <div class="proto-status">
-        <span class="txt"></span>
-        <button type="button" class="btn secondary proto-build">${flow.screens.length ? 'Rebuild' : 'Build wireflow'}</button>
-      </div>` : ''}
+    ${flow.choices?.length > 1 && flow.choicesFor === flow.url ? `
+      <label class="proto-choose">
+        <span>This file has ${flow.choices.length} flows. Which one should be drawn?</span>
+        <select class="proto-choice">
+          <option value="">Choose a flow</option>
+          ${flow.choices.map((c) => `<option value="${escapeHtml(c.id)}"${c.id === flow.pick ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+        </select>
+      </label>` : ''}
+    <div class="proto-status">
+      <span class="txt"></span>
+      <button type="button" class="btn secondary proto-build">${flow.screens.length ? 'Rebuild' : 'Build wireflow'}</button>
+    </div>
     ${flow.screens.length >= FLOW_RANGE_MIN ? `
       <div class="proto-range">
         <div class="proto-edges-head">Screens shown <span>${range.from === 1 && range.to === range.count ? `all ${range.count}` : `${range.to - range.from + 1} of ${range.count}`}</span></div>
@@ -348,8 +359,11 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   const status = $('.proto-status .txt', el);
   const buildBtn = $('.proto-build', el);
   const setStatus = (text) => { if (status) status.textContent = text; };
+  const setError = (text) => { setStatus(text); status?.classList.add('error'); };
   const idle = () => {
+    status?.classList.remove('error');
     if (!flow.url.trim()) return setStatus('Paste the prototype link above.');
+    if (flow.choices?.length > 1 && flow.choicesFor === flow.url && !flow.pick) return setStatus('Choose the flow to draw, then build it.');
     if (!flow.screens.length) return setStatus('Not built yet.');
     if (flow.builtFrom !== flow.url) return setStatus('The link changed: rebuild the wireflow.');
     return setStatus(`${formatBuilt(flow)}${flow.more ? ` (first ${FLOW_MAX_SCREENS} screens)` : ''}`);
@@ -357,8 +371,41 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   idle();
 
   let building = false;
-  const build = async () => {
-    if (building || !figmaToken() || !parseFigmaUrl(flow.url)) return;
+  // Works out which flow to draw before anything is downloaded: the screen in the link, the only
+  // flow of the file, or the one chosen in the picker. A flow that is already on the page is not
+  // built twice.
+  const prepare = async () => {
+    if (building) return;
+    const link = parseFigmaUrl(flow.url);
+    if (!link) return setError(flow.url.trim() ? 'This is not a Figma link. Copy the prototype link from Figma.' : 'Paste the prototype link above.');
+    if (!figmaToken()) {
+      setError('Save your Figma access token above first: the wireflow is read from Figma with it.');
+      $('#editor .proto-token input')?.focus();
+      return;
+    }
+    let start = linkStart(link);
+    if (!start) {
+      if (flow.choicesFor !== flow.url) {
+        setStatus('Reading the flows in the file…');
+        try {
+          flow.choices = await flowChoices(link.key, link.page);
+          flow.choicesFor = flow.url;
+          flow.pick = '';
+        } catch (e) {
+          return setError(e.message);
+        }
+        if (!current().includes(flow)) return;
+        if (flow.choices.length > 1) { onChange(current(), true); return; } // the redrawn block shows the picker
+      }
+      start = flow.choices.length === 1 ? flow.choices[0].id : flow.pick;
+      if (!start) return setError('Choose the flow to draw first.');
+    }
+    const twin = current().findIndex((f) => f !== flow && f.builtFrom && parseFigmaUrl(f.url)?.key === link.key && f.builtStart === start);
+    if (twin >= 0) return setError(`This flow is already on the page as Flow ${twin + 1}.`);
+    build(start);
+  };
+  const build = async (startId) => {
+    if (building) return;
     building = true;
     buildBtn.disabled = true;
     el.classList.add('busy');
@@ -368,14 +415,16 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
     tick();
     const timer = setInterval(tick, 1000);
     try {
-      const built = await buildFlow(flow.url, flow, (text) => { step = text; tick(); });
+      const built = await buildFlow(flow.url, flow, (text) => { step = text; tick(); }, startId);
       if (!current().includes(flow)) return; // the flow was removed meanwhile
-      Object.assign(flow, built);
+      // A link changed while building stays: the wireflow is from the old link, so it asks to rebuild.
+      const urlNow = flow.url;
+      Object.assign(flow, built, { url: urlNow });
       onChange(current(), true);
       showToast(`Wireflow built: ${formatBuilt(built)}`);
     } catch (e) {
       console.error(e);
-      setStatus(e.message);
+      setError(e.message);
       buildBtn.disabled = false;
       if (/token/.test(e.message)) showToast(e.message, 5000);
     } finally {
@@ -390,10 +439,16 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   urlInput.addEventListener('change', () => {
     const normalized = normalizeUrl(urlInput.value);
     if (normalized && normalized !== urlInput.value) { urlInput.value = flow.url = normalized; onChange(flows); }
-    if (needsBuild()) build();
+    if (needsBuild() && figmaToken()) prepare();
   });
-  el.addEventListener('build-if-needed', () => { if (needsBuild()) build(); });
-  buildBtn?.addEventListener('click', build);
+  el.addEventListener('build-if-needed', () => { if (needsBuild()) prepare(); });
+  buildBtn.addEventListener('click', prepare);
+  $('.proto-choice', el)?.addEventListener('change', (e) => {
+    flow.pick = e.target.value;
+    onChange(flows);
+    idle();
+    if (flow.pick) prepare();
+  });
   $('.proto-remove', el)?.addEventListener('click', () => onChange(flows.filter((f) => f !== flow), true));
 
   $$('.proto-edge input', el).forEach((input, n) => {

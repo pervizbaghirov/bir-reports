@@ -61,17 +61,18 @@ function arrangePages() {
   const top = state.pages.filter(isTopBlock).sort((a, b) => rank(a) - rank(b));
   const pages = [...top, ...state.pages.filter((p) => !isTopBlock(p) && !isTail(p))];
 
+  // The tail pages that exist close the deck in their `fromEnd` order, so a deleted one (e.g. Summary)
+  // leaves no gap that added pages could fall into.
+  const tail = [];
   TAIL_TEMPLATES.forEach((t) => {
     let page = state.pages.find((p) => p.tpl === t.id);
     if (t.linkedTo) {
       if (!pages.some((p) => p.tpl === t.linkedTo)) return;
       page ??= newPage(t);
     }
-    if (!page) return;
-    const index = Math.max(pages.length - (t.fromEnd - 1), pages.findLastIndex(isTopBlock) + 1);
-    pages.splice(index, 0, page);
+    if (page) tail.unshift(page);
   });
-  state.pages = pages;
+  state.pages = [...pages, ...tail];
 }
 
 const state = {
@@ -109,6 +110,19 @@ state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
   delete data.image;
   delete data.imageFit;
 });
+// Grouped bars once kept a group's values by the series' position (v0, v1, …); they are now kept by
+// the series' id (v_<id>), so removing or moving a series keeps every value with its own series.
+state.pages.filter((p) => p.tpl === 'chartGroupedBars').forEach(({ data }) => {
+  (data.series || []).forEach((series, k) => {
+    if (series.id) return;
+    series.id = uid();
+    (data.categories || []).forEach((group) => {
+      if (`v${k}` in group) group[`v_${series.id}`] = group[`v${k}`];
+    });
+  });
+  (data.categories || []).forEach((group) => Object.keys(group).filter((key) => /^v\d+$/.test(key)).forEach((key) => delete group[key]));
+});
+
 // Detailed Information (both types) once had an uploaded image; it now shows screens from the screen
 // list. An old image is kept in the list (not chosen: it was made for the whole slot).
 state.pages.filter((p) => ['detailedInfo1', 'detailedInfo2'].includes(p.tpl)).forEach((page) => {
@@ -135,14 +149,129 @@ state.selected ??= state.pages[0]?.id;
 let saveTimer;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(persist, 300);
+}
+
+/* Images (screens, screenshots) are kept in the browser's IndexedDB, which holds hundreds of MB;
+   localStorage (about 5 MB) keeps the rest of the report with a short reference in each image's
+   place ("birimg:…"). In memory the report always has the images themselves, so nothing else
+   needs to know. Without IndexedDB, images stay in localStorage as before. */
+const IMAGE_REF = /^birimg:[a-z0-9]+$/;
+const IMAGE_MIN_LENGTH = 2000; // smaller data URLs (e.g. icons) stay inline
+const imageRefs = new Map(); // image data URL -> its reference, once it is in IndexedDB
+let imageStoreOk = typeof indexedDB !== 'undefined';
+let imageDbOpening;
+
+function imageDb() {
+  imageDbOpening ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('birReports', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('images');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return imageDbOpening;
+}
+
+// Runs fn(store) in one transaction; resolves with what fn returns (a request's result, if a request).
+async function imageTx(mode, fn) {
+  const db = await imageDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('images', mode);
+    const out = fn(tx.objectStore('images'));
+    tx.oncomplete = () => resolve(out instanceof IDBRequest ? out.result : out);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+// Every string in the report, replaced by replace(value) where it returns something else.
+function mapStrings(value, replace) {
+  if (typeof value === 'string') return replace(value);
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, replace));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, replace)]));
+  return value;
+}
+
+let persisting = Promise.resolve();
+function persist() {
+  persisting = persisting.then(async () => {
+    const fresh = [];
+    const json = JSON.stringify(state, (key, value) => {
+      if (!imageStoreOk || typeof value !== 'string' || value.length < IMAGE_MIN_LENGTH || !value.startsWith('data:image/')) return value;
+      let ref = imageRefs.get(value);
+      if (!ref) {
+        ref = `birimg:${uid()}${uid()}`;
+        imageRefs.set(value, ref);
+        fresh.push([ref, value]);
+      }
+      return ref;
+    });
+    if (fresh.length) {
+      try {
+        await imageTx('readwrite', (store) => fresh.forEach(([ref, image]) => store.put(image, ref)));
+      } catch (e) {
+        console.warn('Images could not be stored in IndexedDB; keeping them in localStorage', e);
+        imageStoreOk = false;
+        fresh.forEach(([, image]) => imageRefs.delete(image));
+        persisting = Promise.resolve();
+        persist();
+        return;
+      }
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, json);
+      setSaveWarning(false);
     } catch (e) {
       console.warn('Autosave failed', e);
-      showToast('Not saved: the images are too large for browser storage');
+      setSaveWarning(true);
     }
-  }, 300);
+  });
+}
+
+// Puts the images back in place of their references, before the first render. Images no longer
+// used by the report are removed from IndexedDB.
+async function restoreImages() {
+  if (!imageStoreOk) return;
+  let stored;
+  try {
+    const [keys, values] = await Promise.all([imageTx('readonly', (store) => store.getAllKeys()), imageTx('readonly', (store) => store.getAll())]);
+    stored = new Map(keys.map((key, i) => [key, values[i]]));
+  } catch (e) {
+    console.warn('IndexedDB is not available; images stay in localStorage', e);
+    imageStoreOk = false;
+    return;
+  }
+  const used = new Set();
+  state.pages = mapStrings(state.pages, (value) => {
+    if (!IMAGE_REF.test(value)) return value;
+    const image = stored.get(value);
+    if (!image) return '';
+    used.add(value);
+    imageRefs.set(image, value);
+    return image;
+  });
+  state.uploads = mapStrings(state.uploads, (value) => {
+    if (!IMAGE_REF.test(value)) return value;
+    const image = stored.get(value);
+    if (!image) return '';
+    used.add(value);
+    imageRefs.set(image, value);
+    return image;
+  });
+  const unused = [...stored.keys()].filter((key) => !used.has(key));
+  if (unused.length) imageTx('readwrite', (store) => unused.forEach((key) => store.delete(key))).catch(() => {});
+}
+
+// A lasting notice while the report cannot be saved (a toast would be missed).
+function setSaveWarning(on) {
+  let bar = $('#saveWarning');
+  if (!on) { bar?.remove(); return; }
+  if (bar) return;
+  bar = document.createElement('div');
+  bar.id = 'saveWarning';
+  bar.setAttribute('role', 'alert');
+  bar.textContent = 'Not saved: the browser storage is full. Remove some flows or screenshots, or download the PDF before closing the page.';
+  document.body.append(bar);
 }
 
 /* Screen list: the screens of every built flow on the Wireflow pages, then uploaded screenshots.
@@ -314,6 +443,8 @@ function render() {
 }
 
 function select(id, { scroll = true } = {}) {
+  // The layout board's selection and large view belong to the page they were made on.
+  if (state.selected !== id) { board.selected = null; board.expanded = false; }
   if (state.selected && state.selected !== id) revealedPages.add(state.selected);
   state.selected = id;
   render();
@@ -359,14 +490,16 @@ function fieldError(fieldDef, data) {
       const prefix = value.length > 1 ? `${field.rowLabel} ${i + 1}: ` : '';
       for (const col of columns) {
         const cell = value[i][col.key];
-        if (col.type === 'text' && !col.optional && !String(cell ?? '').trim()) return sentence(`${prefix}fill in the ${col.label.toLowerCase()}`);
-        if (col.type === 'text' && col.max && String(cell ?? '').length > col.max) return sentence(`${prefix}the ${col.label.toLowerCase()} can be at most ${col.max} characters`);
+        if (col.type === 'text' && !col.optional && !String(cell ?? '').trim()) return sentence(`${prefix}fill in the ${(col.errorLabel || col.label).toLowerCase()}`);
+        if (col.type === 'text' && col.max && String(cell ?? '').length > col.max) return sentence(`${prefix}the ${(col.errorLabel || col.label).toLowerCase()} can be at most ${col.max} characters`);
         if (col.type === 'number' && !(cell !== '' && Number(cell) >= 0 && Number(cell) <= 100)) return sentence(`${prefix}enter a percentage from 0 to 100 for ${col.label}`);
       }
     }
     if (field.positive && !value.some((row) => Number(row.value) > 0)) return 'At least one value must be more than 0';
+    if (field.total && tableTotal(value) !== field.total) return `The values must add up to ${field.total}% (now ${tableTotal(value)}%)`;
     return '';
   }
+  if (field.format === 'date' && String(value ?? '').trim() && !isValidDate(value)) return 'Enter the date as DD.MM.YYYY, for example, 08.12.2026';
   if (field.type === 'screens') {
     const count = value.filter(screenById).length;
     if (count < field.min) return `Choose 1 to ${field.max} screens`;
@@ -397,6 +530,18 @@ function fieldError(fieldDef, data) {
   if (field.max && String(value).length > field.max) return `At most ${field.max} characters`;
   return '';
 }
+// Sum of a table's `value` column, without floating-point noise (0.1 + 0.2 → 0.3).
+const tableTotal = (rows) => Math.round(rows.reduce((sum, row) => sum + (Number(row.value) || 0), 0) * 100) / 100;
+
+// A real calendar date written as DD.MM.YYYY (31.02.2026 is not).
+function isValidDate(text) {
+  const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(text).trim());
+  if (!match) return false;
+  const [, d, m, y] = match.map(Number);
+  const date = new Date(y, m - 1, d);
+  return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+}
+
 // Messages are built as "Sheet 2: fill in …" or just "fill in …"; start them with a capital either way.
 const sentence = (text = '') => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -517,10 +662,11 @@ const counterText = (field, value) => {
   }
   if (field.type === 'richtext') {
     const used = richTextUsage(field, value);
-    if (field.clip && used > 1) return 'Too long: the slide shows the start, ending with …';
+    if (field.clip && used > 1) return 'Too long: ends with … on the slide';
     return `${Math.round(used * 100)}% of space used`;
   }
   if (field.type === 'screens' && field.max === Infinity) return `${value.length} screen${value.length === 1 ? '' : 's'}`;
+  if (field.type === 'table' && field.total) return `${value.length}/${field.max} · total ${tableTotal(value)}%`;
   return `${['links', 'prototype', 'screens', 'table'].includes(field.type) ? value.length : String(value ?? '').length}/${field.max}`;
 };
 
@@ -568,8 +714,6 @@ function createField(fieldDef, page, update) {
       update(field.key, data[field.key], !quiet);
       if (quiet) refresh();
     });
-  } else if (field.type === 'image') {
-    input = createImageInput(field, data[field.key], (value) => update(field.key, value, true));
   } else if (COMPOSITE_TYPES.includes(field.type)) {
     // Adding or removing an item rebuilds the form; typing only refreshes the error and counter.
     const create = {
@@ -606,8 +750,7 @@ function createField(fieldDef, page, update) {
   } else {
     wrap.append(input);
   }
-  if (['text', 'textarea'].includes(field.type) && field.max && shown) watchCharLimit(input, { anchor: input.closest('.input-toggle') || input });
-  if (field.type === 'image' && data[field.key]) wrap.append(createImageTools(field.key, data, update));
+  if (field.type === 'text' && field.max && shown) watchCharLimit(input, { anchor: input.closest('.input-toggle') || input });
   wrap.insertAdjacentHTML('beforeend', '<div class="error-text"></div>');
   if (field.hint) wrap.insertAdjacentHTML('beforeend', `<div class="hint">${field.hint}</div>`);
   // Single-input fields are marked as a whole; composite fields mark their own inputs (see trackPart).
@@ -657,12 +800,20 @@ function createAddButton(field, page, update) {
 }
 
 function createTextInput(field, value, onChange) {
-  const el = document.createElement(field.type === 'text' ? 'input' : 'textarea');
+  const el = document.createElement('input');
   el.value = value ?? '';
   el.dataset.key = field.key;
   if (field.placeholder) el.placeholder = field.placeholder;
   if (field.max) el.maxLength = field.max;
-  if (field.rows) el.style.minHeight = `${field.rows * 20 + 18}px`;
+  if (field.format === 'date') {
+    // Digits only; the dots are put in while typing: 08122026 → 08.12.2026.
+    el.inputMode = 'numeric';
+    el.addEventListener('input', () => {
+      const digits = el.value.replace(/\D/g, '').slice(0, 8);
+      const formatted = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('.');
+      if (formatted !== el.value) el.value = formatted;
+    });
+  }
   el.addEventListener('input', () => onChange(el.value));
   return el;
 }
@@ -1178,6 +1329,7 @@ function createLinksInput(field, links, onChange, parts) {
   return el;
 }
 
+// Reading an uploaded screenshot (see prepareScreenshot).
 const readAsDataUrl = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(reader.result);
@@ -1191,74 +1343,6 @@ const loadImage = (src) => new Promise((resolve, reject) => {
   img.onerror = reject;
   img.src = src;
 });
-
-// Keeps uploads small enough for browser storage: at most 2× the slot size,
-// re-encoded as JPEG only when the PNG is still too large.
-async function prepareImage(file, size) {
-  const original = await readAsDataUrl(file);
-  if (!size) return original;
-
-  const img = await loadImage(original);
-  const scale = Math.min(1, (size[0] * 2) / img.naturalWidth, (size[1] * 2) / img.naturalHeight);
-  const MAX_CHARS = 2.5e6;
-  if (scale === 1 && original.length < MAX_CHARS) return original;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(img.naturalWidth * scale);
-  canvas.height = Math.round(img.naturalHeight * scale);
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-  const png = canvas.toDataURL('image/png');
-  if (png.length < MAX_CHARS) return png;
-
-  ctx.globalCompositeOperation = 'destination-over'; // JPEG has no transparency: put white behind
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.92);
-}
-
-// Fit mode for an uploaded image; the picture always stays centered in its slot.
-function createImageTools(key, data, update) {
-  const fit = data[`${key}Fit`] || 'contain';
-  const el = document.createElement('div');
-  el.className = 'img-tools segmented';
-  el.innerHTML = Object.entries(IMAGE_FITS).map(([value, label]) => `
-    <button type="button" data-fit="${value}" class="${value === fit ? 'on' : ''}">${label}</button>`).join('');
-
-  el.addEventListener('click', (e) => {
-    const btn = e.target.closest('button');
-    if (btn) update(`${key}Fit`, btn.dataset.fit, true);
-  });
-  return el;
-}
-
-function createImageInput(field, value, onChange) {
-  const el = document.createElement('label');
-  el.className = 'upload';
-  el.innerHTML = `
-    <span class="thumb"${value ? ` style="background-image:url('${value}')"` : ''}>${value ? '' : ICONS.image}</span>
-    <span class="txt">${value ? '<b>Replace</b>' : '<b>Upload image</b> or drop it here'}</span>
-    ${value ? `<button type="button" class="icon-btn" title="Remove image">${ICONS.trash}</button>` : ''}
-    <input type="file" accept="image/*">`;
-
-  const readFile = async (file) => {
-    if (!file?.type.startsWith('image/')) return;
-    try {
-      onChange(await prepareImage(file, field.size));
-    } catch (e) {
-      console.error(e);
-      showToast('Could not read the image');
-    }
-  };
-
-  $('input', el).addEventListener('change', (e) => readFile(e.target.files[0]));
-  $('button', el)?.addEventListener('click', (e) => { e.preventDefault(); onChange(''); });
-  el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
-  el.addEventListener('dragleave', () => el.classList.remove('over'));
-  el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); readFile(e.dataTransfer.files[0]); });
-  return el;
-}
 
 /* ---------- Table (chart data) ---------- */
 
@@ -1323,7 +1407,7 @@ function createTableInput(field, data, onChange) {
   });
   if (movable) enableDragReorder($$('[data-row]', el), (from, to) => { moveItem(rows, from, to); onChange(rows, true); });
   $('.add-link', el)?.addEventListener('click', () => {
-    const blank = Object.fromEntries(columns.map((c) => [c.key, '']));
+    const blank = { ...(field.rowIds ? { id: uid() } : {}), ...Object.fromEntries(columns.map((c) => [c.key, ''])) };
     onChange([...rows, blank], true);
     $$(`#editor .tbl [data-row="${rows.length}"] input`).at(0)?.focus();
   });
@@ -1484,7 +1568,7 @@ function createScreenBoard(field, data, screens, commit, place) {
       <div class="shot-foot">
         <p>${board.tool === 'move'
           ? `Drag screens here from the list. Move a screen, or pull its corner to resize it; what sticks out of the box is cut off.${field.notes ? ' Click a mark to give it a note.' : ''}`
-          : `Draw a box over a part of a screen to mark it ${TASK_RESULT_COLORS[board.tool].label.toLowerCase()}. Drag a mark to move it, or its corner to resize it.`}</p>
+          : `Draw a box over part of a screen to mark it as ${{ success: 'a success', challenging: 'challenging', fail: 'a fail' }[board.tool]}. Drag a mark to move it, or its corner to resize it.`}</p>
         ${data.screenLayout ? '<button type="button" class="link-btn shot-reset">Reset layout</button>' : ''}
       </div>
     </div>`;
@@ -1908,10 +1992,11 @@ $('#btnAdd').addEventListener('click', () => {
   render();
   $('#tplGrid').innerHTML = addableTemplates().map((t) => `
     <button class="tpl-card" data-tpl="${t.id}">
-      <div class="tpl-thumb"><div class="page">${t.render(slidesOf(t, newPage(t).data)[0])}</div></div>
+      <div class="tpl-thumb"><div class="page">${t.render(slidesOf(t, { ...newPage(t).data, ...TEMPLATE_PREVIEWS[t.id] })[0])}</div></div>
       <b>${t.name}</b>
     </button>`).join('') || '<p class="modal-text">No page designs available to add yet.</p>';
   openModal('#pickerModal');
+  fitText($('#tplGrid'));
 });
 
 $('#tplGrid').addEventListener('click', (e) => {
@@ -2007,6 +2092,7 @@ $('#btnPdf').addEventListener('click', () => {
 
 // Claude's pasted replies, kept while the page is open so closing the dialog loses nothing.
 const translationReplies = { en: '', az: '' };
+const shortenedReplies = { en: '', az: '' }; // Claude's replies to "shorten these", by language
 const chosenVersions = () => $$('#pdfVersions input:checked').map((box) => box.value);
 
 // One step per translated version: copy the request for Claude, paste the reply back.
@@ -2025,8 +2111,52 @@ function renderTranslationSteps() {
         <textarea id="reply-${lang}" data-lang="${lang}" placeholder="Paste Claude’s reply here…"></textarea>
         <p class="error-text"></p>
       </div>
+      <div class="shorten" data-shorten-box="${lang}" hidden>
+        <p class="shorten-text"></p>
+        <ul class="shorten-list"></ul>
+        <ol>
+          <li><button type="button" class="link-btn" data-shorten="${lang}">Copy a request to shorten them</button> and paste it into the same Claude chat.</li>
+          <li>Paste Claude’s reply below.</li>
+        </ol>
+        <div class="field">
+          <textarea id="short-${lang}" data-short="${lang}" placeholder="Paste the shortened reply here…"></textarea>
+          <p class="error-text"></p>
+        </div>
+      </div>
     </div>`).join('');
-  $$('#translationSteps textarea').forEach((area) => { area.value = translationReplies[area.dataset.lang]; });
+  $$('#translationSteps textarea[data-lang]').forEach((area) => { area.value = translationReplies[area.dataset.lang]; });
+  $$('#translationSteps textarea[data-short]').forEach((area) => { area.value = shortenedReplies[area.dataset.short]; });
+  Object.keys(TRANSLATIONS).forEach(checkTranslationLength);
+}
+
+// The reply with the shortened values in place; throws when either reply cannot be read.
+function translationWithShortened(lang) {
+  const translated = parseTranslation(translationReplies[lang], state.pages);
+  if (!shortenedReplies[lang].trim()) return translated;
+  const known = Object.keys(translated);
+  const shortened = parseShortened(shortenedReplies[lang]);
+  return { ...translated, ...Object.fromEntries(Object.entries(shortened).filter(([id]) => known.includes(id))) };
+}
+
+// Lists the translations that are longer than their slide allows, with a way to shorten them.
+// Returns the list (empty when everything fits or the reply cannot be read yet).
+function checkTranslationLength(lang) {
+  const box = $(`[data-shorten-box="${lang}"]`);
+  if (!box) return [];
+  let items = [];
+  let translated = {};
+  try {
+    translated = translationWithShortened(lang);
+    items = tooLongTranslations(translated, state.pages);
+  } catch { /* an unreadable reply is reported when the PDF is made */ }
+  box.hidden = !items.length;
+  box.translated = translated;
+  box.items = items;
+  if (items.length) {
+    $('.shorten-text', box).textContent = `${items.length === 1 ? 'One translation is' : `${items.length} translations are`} too long for the slide:`;
+    $('.shorten-list', box).innerHTML = items.map((item) => `<li>${escapeHtml(item.where)} <span>${item.length}/${item.max}</span></li>`).join('');
+  }
+  return items;
 }
 
 $('#pdfVersions').addEventListener('change', () => {
@@ -2035,16 +2165,25 @@ $('#pdfVersions').addEventListener('change', () => {
 });
 
 $('#translationSteps').addEventListener('input', (e) => {
-  translationReplies[e.target.dataset.lang] = e.target.value;
+  const { lang, short } = e.target.dataset;
+  if (lang) translationReplies[lang] = e.target.value;
+  if (short) shortenedReplies[short] = e.target.value;
   e.target.closest('.field').classList.remove('invalid');
+  checkTranslationLength(lang || short);
 });
 
 $('#translationSteps').addEventListener('click', async (e) => {
   const lang = e.target.closest('[data-copy]')?.dataset.copy;
-  if (!lang) return;
+  const shortLang = e.target.closest('[data-shorten]')?.dataset.shorten;
+  if (!lang && !shortLang) return;
   try {
-    await navigator.clipboard.writeText(translationRequest(lang, state.pages));
-    showToast('Copied. Paste it into a Claude chat.');
+    if (shortLang) {
+      const box = $(`[data-shorten-box="${shortLang}"]`);
+      await navigator.clipboard.writeText(shortenRequest(shortLang, box.items, box.translated));
+    } else {
+      await navigator.clipboard.writeText(translationRequest(lang, state.pages));
+    }
+    showToast('Copied. Paste it into the Claude chat.');
   } catch {
     showToast('The text could not be copied. Please try again.', 4000);
   }
@@ -2061,9 +2200,7 @@ function pdfVersions(name) {
   const versions = chosen.map((version) => {
     if (version === 'original') return { fileName: name, options: {} };
     try {
-      const translated = parseTranslation(translationReplies[version], state.pages);
-      const pages = translatedPages(state.pages, translated);
-      return { fileName: name + TRANSLATIONS[version].fileSuffix, options: { pages, language: version } };
+      parseTranslation(translationReplies[version], state.pages);
     } catch (err) {
       const field = $(`#reply-${version}`).closest('.field');
       $('.error-text', field).textContent = translationReplies[version].trim() ? err.message : 'Paste Claude’s reply here.';
@@ -2071,6 +2208,26 @@ function pdfVersions(name) {
       valid = false;
       return null;
     }
+    let translated;
+    try {
+      translated = translationWithShortened(version);
+    } catch (err) {
+      const field = $(`#short-${version}`).closest('.field');
+      $('.error-text', field).textContent = err.message;
+      field.classList.add('invalid');
+      valid = false;
+      return null;
+    }
+    // Every translated text must fit its slide before the PDF is made.
+    if (checkTranslationLength(version).length) {
+      const field = $(`#reply-${version}`).closest('.field');
+      $('.error-text', field).textContent = 'Some translations are too long for their slides. Shorten them below.';
+      field.classList.add('invalid');
+      valid = false;
+      return null;
+    }
+    const pages = translatedPages(state.pages, translated);
+    return { fileName: name + TRANSLATIONS[version].fileSuffix, options: { pages, language: version } };
   });
   return valid ? versions : null;
 }
@@ -2103,4 +2260,5 @@ $('#pdfForm').addEventListener('submit', async (e) => {
 /* ---------- Init ---------- */
 
 document.documentElement.style.setProperty('--zoom', state.zoom);
-render();
+// The images come back from IndexedDB first; the page is drawn once they are in place.
+restoreImages().finally(render);

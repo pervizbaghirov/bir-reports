@@ -12,7 +12,7 @@
  *   fromEnd    position counted from the end of the deck (3 = third from last); such a page can't be moved
  *   linkedNote linked pages: what to do on the source page, shown in the editor
  *   split      optional (data) => [data, ...]: spreads content that doesn't fit over several identical slides
- *   fields     form inputs, all required: { key, label, type: text | textarea | image | links | richtext | list, default?, max?, toggle?, hint? }
+ *   fields     form inputs, all required: { key, label, type: text | links | richtext | list | table | screens | prototype | legend | …, default?, max?, toggle?, hint? }
  *              list     numbered rich text items: { min, itemLabel, fit, maxLines? } (fit = space for one item);
  *                       with `statuses` each item is { text, status } and gets a color choice under it
  *                       (`statusName` names that choice in error messages, default "color")
@@ -27,7 +27,6 @@
  *              addable  starts absent: an "Add" button adds it (then it is required), a delete icon removes it
  *              removable starts present (required) but can be removed with a delete icon and added back (`addLabel`)
  *              legend   (type) true/false: the Success / Challenging / Fail legend, removed and added back with buttons
- *              size     image: [width, height] of the slot in px; uploads are downscaled to 2× this
  *              prototype (type) Figma prototype links (flows); each flow's screens and connections are read
  *                       from Figma (see figma.js) and drawn as a wireflow diagram on a slide of its own;
  *                       max = number of flows, labelMax = arrow label limit
@@ -163,18 +162,6 @@ function paginate(heights, area, gap) {
   return slides;
 }
 
-// Image fields also store how the picture fills its slot as `<key>Fit`.
-const IMAGE_FITS = {
-  contain: 'Fit',
-  cover: 'Fill',
-  fill: 'Stretch',
-};
-
-function imageAttrs(data, key) {
-  const fit = IMAGE_FITS[data[`${key}Fit`]] ? data[`${key}Fit`] : 'contain';
-  return `class="slot-img" src="${data[key]}" style="object-fit:${fit}"`;
-}
-
 // Returns an absolute http(s) URL (adding https:// when the scheme is missing), or '' if invalid.
 function normalizeUrl(raw) {
   const value = String(raw ?? '').trim();
@@ -241,6 +228,19 @@ function flowRange(flow) {
   const from = Math.min(Math.max(1, flow.range?.from || 1), count);
   const to = Math.min(Math.max(from, flow.range?.to || count), count);
   return { from, to, count };
+}
+
+// A single line of text cut to `width` px, ending with "…" (for SVG text, which cannot do it itself).
+// The cut is in the text, so the PDF shows the same.
+const WF_LABEL_FONT = '600 22px Inter'; // .wf-arrows text
+let measureCanvas;
+function fitLine(text, width, font) {
+  measureCanvas ??= document.createElement('canvas').getContext('2d');
+  measureCanvas.font = font;
+  if (measureCanvas.measureText(text).width <= width) return text;
+  let cut = text;
+  while (cut.length > 1 && measureCanvas.measureText(`${cut.trimEnd()}…`).width > width) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}…`;
 }
 
 function flowDiagram(flow) {
@@ -341,7 +341,7 @@ function flowDiagram(flow) {
       labelX = b.x - gapX / 2;
       d = `M${a.x + a.w} ${y1} H${elbow} V${between} H${labelX} V${y2} H${end}`;
     }
-    const label = e.label ? `<text x="${labelX}" y="${y2 - 16}" text-anchor="middle">${escapeHtml(e.label)}</text>` : '';
+    const label = e.label ? `<text x="${labelX}" y="${y2 - 16}" text-anchor="middle">${escapeHtml(fitLine(e.label, gapX - 12, WF_LABEL_FONT))}</text>` : '';
     return `<path d="${d}" marker-end="url(#wf-arrow)"/>${label}`;
   });
 
@@ -380,7 +380,7 @@ const COVER_META = [
   { key: 'intern', label: 'Intern', placeholder: 'Full name', max: 26, toggle: true },
   { key: 'tribe', label: 'Tribe', placeholder: 'Tribe name', max: 26 },
   { key: 'squad', label: 'Squad', placeholder: 'Squad name', max: 26 },
-  { key: 'date', label: 'Date', placeholder: 'DD.MM.YYYY', max: 10 },
+  { key: 'date', label: 'Date', placeholder: 'DD.MM.YYYY', max: 10, format: 'date' }, // day.month.year
   { key: 'quarter', label: 'Quarter', placeholder: 'Quarter', max: 12 },
 ];
 
@@ -519,7 +519,8 @@ function autoPlaces(screens, { width, height, gap }) {
   });
 }
 
-const chosenScreens = (data, field) => (data.screens || []).map((id) => screenById(id)).filter(Boolean).slice(0, field.max);
+// `previewScreens`: ready-made screens, used by the page picker's sample slides (see TEMPLATE_PREVIEWS).
+const chosenScreens = (data, field) => (data.previewScreens || (data.screens || []).map((id) => screenById(id)).filter(Boolean)).slice(0, field.max);
 
 // Where each chosen screen is drawn: where it was placed by hand (`screenLayout`: id -> { x, y, w },
 // in slot px; a screen may stick out of the slot, the slot cuts it off), else its automatic place.
@@ -709,8 +710,8 @@ const sliceColumns = [
   { key: 'value', label: 'Value, %', type: 'number' },
 ];
 const sliceField = (defaults) => ({
-  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: 10, columns: sliceColumns, positive: true,
-  hint: 'Values are percentages; each is written beside its slice.', default: defaults,
+  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: 10, columns: sliceColumns, positive: true, total: 100,
+  hint: 'Values are percentages and must add up to 100%; each is written beside its slice.', default: defaults,
 });
 // Pie pages: the subtitle and descriptions start 40px under the legend, so their room depends on the slices.
 const pieSide = (data) => {
@@ -751,16 +752,14 @@ function gbLayout(d, withSide = chartSideShown(d)) {
   return { right, sideX, sideWidth: end - sideX };
 }
 
-function niceMax(max) {
-  if (max <= 0) return 1;
-  const step = 10 ** Math.floor(Math.log10(max));
-  return [1, 2, 2.5, 5, 10].map((m) => m * step).find((m) => m >= max);
-}
+
+// A group's value for a series is stored under the series' own id, so removing or moving a series
+// never hands its values to another one.
+const seriesKey = (series) => `v_${series.id}`;
 
 function groupedBars(d) {
   const series = d.series.map((s, i) => ({ ...s, color: CHART_COLORS[i % CHART_COLORS.length] }));
-  const values = d.categories.flatMap((c) => series.map((_, k) => num(c[`v${k}`])));
-  const top = niceMax(Math.max(0, ...values));
+  const top = 100; // values are percentages: the axis always runs from 0 to 100%
   const { x, ticks } = GB;
   const { right } = gbLayout(d);
   const bottom = CH_BOTTOM - gbLegendHeight(series.length, right - 50) - 70;
@@ -771,12 +770,12 @@ function groupedBars(d) {
   const groupInner = bar * series.length + gap * (series.length - 1);
   const tickLabels = Array.from({ length: ticks }, (_, i) => {
     const v = (top * (i + 1)) / ticks;
-    return `<p class="ch-tick" style="top:${bottom - (height * (i + 1)) / ticks - 16}px">${fmt(Math.round(v * 100) / 100)}</p>`;
+    return `<p class="ch-tick" style="top:${bottom - (height * (i + 1)) / ticks - 16}px">${fmt(v)}</p>`;
   });
   const bars = d.categories.map((c, ci) => {
     const gx = x + ci * groupW + (groupW - groupInner) / 2;
     return series.map((s, k) => {
-      const h = (Math.max(0, num(c[`v${k}`])) / top) * height;
+      const h = (Math.max(0, num(c[seriesKey(s)])) / top) * height;
       return `<div class="ch-bar" style="left:${gx + k * (bar + gap)}px; top:${bottom - h}px; width:${bar}px; height:${h}px; background:${s.color}"></div>`;
     }).join('') + `<p class="ch-cat" data-ellipsis style="left:${x + ci * groupW}px; top:${bottom + 14}px; width:${groupW}px">${escapeHtml(c.label)}</p>`;
   });
@@ -790,7 +789,68 @@ function groupedBars(d) {
     </div>`;
 }
 
-const sample = (labels, values) => labels.map((label, i) => ({ label, value: values[i] }));
+// New chart pages start empty: the fewest rows the table allows, to be filled in.
+const emptySlices = () => [{ label: '', value: '' }, { label: '', value: '' }];
+
+/* Sample content for the page picker's thumbnails, so each design can be told apart at a glance.
+   Only the thumbnails use it; a new page starts empty. */
+const PREVIEW_PHONE = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="375" height="812" viewBox="0 0 375 812">
+  <rect width="375" height="812" fill="#fff"/><rect x="20" y="56" width="335" height="40" rx="12" fill="#ececf0"/>
+  <rect x="20" y="116" width="335" height="190" rx="18" fill="#dbe3ef"/><rect x="20" y="330" width="200" height="18" rx="6" fill="#d9d9de"/>
+  <rect x="20" y="360" width="150" height="14" rx="6" fill="#ececf0"/><rect x="20" y="400" width="335" height="90" rx="14" fill="#f2f2f5"/>
+  <rect x="20" y="506" width="335" height="90" rx="14" fill="#f2f2f5"/><rect x="20" y="720" width="335" height="56" rx="16" fill="#46699E"/></svg>`)}`;
+const previewScreen = (id) => ({ id, name: 'Screen', w: 375, h: 812, device: 'mobile', image: PREVIEW_PHONE });
+const previewLines = (...lines) => lines.map((line) => `<p>${line}</p>`).join('');
+
+const TEMPLATE_PREVIEWS = {
+  methodology: {
+    goals: previewLines('Understand how users pay for orders'), method: previewLines('Moderated usability test'),
+    segmentation: previewLines('New and returning users'), sampleSize: previewLines('12 participants'), branch: 'Baku',
+  },
+  hypothesis: { hypotheses: ['Users prefer paying by card', 'The delivery step is unclear', 'Promo codes are hard to find'].map((text) => ({ text, status: '' })) },
+  questions: { questions: previewLines('How do users choose a payment method?', 'Where do users stop during checkout?', 'Which delivery option is clearest?') },
+  taskResults: {
+    results: [['Find a product', 'success'], ['Add it to the bag', 'success'], ['Choose delivery', 'challenging'], ['Apply a promo code', 'fail']]
+      .map(([text, status]) => ({ text, status })),
+  },
+  detailedInfo1: {
+    legend: true,
+    infos: [{
+      title: 'Task 1: Choose a delivery method',
+      details: '<ul><li>Most participants found the option quickly.</li><li>Two missed the pickup choice.</li></ul>',
+      participants: ['success', 'success', 'challenging', 'fail'],
+    }],
+    previewScreens: [previewScreen('p1'), previewScreen('p2')],
+    screenMarks: { p1: [{ status: 'fail', x: 0.06, y: 0.47, w: 0.88, h: 0.13 }] },
+  },
+  detailedInfo2: {
+    title: 'Checkout: delivery method', legend: true,
+    previewScreens: [previewScreen('p1')],
+    screenMarks: {
+      p1: [
+        { status: 'fail', x: 0.06, y: 0.47, w: 0.88, h: 0.13, note: { text: 'Users missed the pickup option', x: 120, y: 380, w: 380 } },
+        { status: 'success', x: 0.06, y: 0.87, w: 0.88, h: 0.09, note: { text: 'The main button was clear', x: 1320, y: 760, w: 380 } },
+      ],
+    },
+  },
+  summary: {
+    results: previewLines('Most users paid by card', 'The delivery step caused delays'),
+    recommendations: previewLines('Show the pickup option first', 'Make promo codes easier to find'),
+  },
+  chartPie: {
+    title: 'Payment methods', subtitle: 'Card leads', notes: '<ul><li>Card payments are the most common.</li><li>QR payments grow fast.</li></ul>',
+    slices: [{ label: 'Card', value: 45 }, { label: 'Cash', value: 15 }, { label: 'QR', value: 40 }],
+  },
+  chartDonut: {
+    title: 'Delivery choice', subtitle: 'Courier leads', notes: '<ul><li>Most users chose a courier.</li></ul>', center: '100%',
+    slices: [{ label: 'Courier', value: 40 }, { label: 'Pickup', value: 25 }, { label: 'Locker', value: 10 }, { label: 'Store', value: 25 }],
+  },
+  chartGroupedBars: {
+    title: 'Task success by month', subtitle: 'Success grows', notes: '<ul><li>Card payments rise every month.</li></ul>',
+    series: [{ id: 'a', name: 'Card' }, { id: 'b', name: 'Cash' }, { id: 'c', name: 'QR' }],
+    categories: ['January', 'February', 'March', 'April'].map((label, i) => ({ label, v_a: 60 + i * 10, v_b: 40 - i * 5, v_c: 20 + i * 8 })),
+  },
+};
 
 const newTaskInfo = () => ({ title: '', details: '', participants: null });
 
@@ -1236,7 +1296,7 @@ const TEMPLATES = [
   {
     id: 'chartPie',
     name: 'Chart: Pie',
-    fields: [...chartTextFields(pieSide), sliceField(sample(['Text', 'Text', 'Text'], [45, 15, 40]))],
+    fields: [...chartTextFields(pieSide), sliceField(emptySlices())],
     render: pieRender(false),
   },
   {
@@ -1245,8 +1305,8 @@ const TEMPLATES = [
     fields: [
       ...chartTextFields(pieSide),
       // Up to 3 lines in the hole: the font shrinks from 64px to 12px as the text grows, then it ends with "…".
-      { key: 'center', label: 'Center text', type: 'text', max: 40, toggle: true, placeholder: 'e.g. 100%', default: 'Text' },
-      sliceField(sample(['Text', 'Text', 'Text', 'Text'], [25, 10, 25, 40])),
+      { key: 'center', label: 'Center text', type: 'text', max: 40, toggle: true, placeholder: 'e.g. 100%', default: '' },
+      sliceField(emptySlices()),
     ],
     render: pieRender(true),
   },
@@ -1256,17 +1316,17 @@ const TEMPLATES = [
     fields: [
       ...chartTextFields((data) => ({ width: gbLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
       {
-        key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, rerender: true,
-        columns: [{ key: 'name', label: 'Name (in the legend)', type: 'text', max: 15, placeholder: 'Name' }],
-        default: [{ name: 'Text' }, { name: 'Text' }, { name: 'Text' }],
+        key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, rerender: true, rowIds: true,
+        columns: [{ key: 'name', label: 'Name (in the legend)', errorLabel: 'name', type: 'text', max: 15, placeholder: 'Name' }],
+        default: [{ id: 's1', name: '' }],
       },
       {
         key: 'categories', label: 'Groups', type: 'table', rowLabel: 'Group', min: 1, max: 6, cards: true,
         columns: (data) => [
           { key: 'label', label: 'Group', type: 'text', max: 12, placeholder: 'Name' },
-          ...(data.series || []).map((s, k) => ({ key: `v${k}`, label: s.name?.trim() || `Series ${k + 1}`, type: 'number' })),
+          ...(data.series || []).map((s, k) => ({ key: seriesKey(s), label: s.name?.trim() || `Series ${k + 1}`, type: 'number' })),
         ],
-        default: ['January', 'February', 'March', 'May', 'April'].map((label) => ({ label, v0: 90, v1: 60, v2: 30 })),
+        default: [{ label: '' }],
       },
     ],
     render: (d) => `${chartHead(d)}${groupedBars(d)}${chartSideShown(d) ? chartSide(d, { x: gbLayout(d).sideX, y: CH_TOP, width: gbLayout(d).sideWidth }) : ''}`,

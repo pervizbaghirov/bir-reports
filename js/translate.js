@@ -12,7 +12,7 @@ const TRANSLATIONS = {
 
 // Values that are choices, not text (result colors), and keys that hold links, images or settings.
 const STATUS_VALUES = new Set(['success', 'challenging', 'fail']);
-const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|num|from|to)$|(Fit|Visible)$/; // Wireflow: only arrow labels
+const SKIPPED_KEY = /^(url|link|image|builtFrom|start|screens|device|num|id|from|to|builtStart|choices|choicesFor|pick)$|(Fit|Visible)$/; // Wireflow: only arrow labels
 
 const isTranslatable = (value) => typeof value === 'string'
   && !STATUS_VALUES.has(value)
@@ -66,7 +66,7 @@ function translationRequest(language, pages) {
     '',
     'Rules:',
     `- Every value must end up in ${TRANSLATIONS[language].target}. Values already in that language are edited into a formal, academic style.`,
-    '- Keep the meaning exactly. Do not add, remove or summarise anything.',
+    '- Keep the meaning exactly. Do not add, remove or summarize anything.',
     '- Keep personal names, product and brand names (e.g. Birbank, Figma, Useberry), numbers, percentages and dates unchanged.',
     '- Keep the HTML tags (<p>, <b>, <ul>, <li>, <br>) and line breaks exactly where they are; translate only the text between them.',
     '- Every value must fit its slide: keep each translation about as long as the original.',
@@ -93,6 +93,53 @@ function parseTranslation(reply, pages) {
     throw new Error('The reply does not match the report (it may have changed). Copy the text again and get a new reply.');
   }
   return translated;
+}
+
+// Where a value is, for people: "Page 9, Subtitle", "Page 4, Hypotheses 2", "Page 12, Note 1".
+function translationPlace(id, pages) {
+  const [pageNo, key, ...rest] = id.split('.');
+  const page = pages[pageNo - 1];
+  const field = TEMPLATES.find((t) => t.id === page?.tpl)?.fields.find((f) => f.key === key);
+  const label = key === 'screenMarks' ? 'Note' : field?.label || key;
+  const item = rest.find((part) => /^\d+$/.test(part));
+  return `Page ${pageNo}, ${label}${item !== undefined ? ` ${Number(item) + 1}` : ''}`;
+}
+
+// Translations longer than their slide slot allows: [{ id, where, length, max }].
+function tooLongTranslations(translated, pages) {
+  const { limits } = collectTexts(pages);
+  return Object.entries(limits)
+    .filter(([id, max]) => typeof translated[id] === 'string' && translated[id].length > max)
+    .map(([id, max]) => ({ id, where: translationPlace(id, pages), length: translated[id].length, max }));
+}
+
+// A second request: only the values that are too long, to be shortened within their limits.
+function shortenRequest(language, items, translated) {
+  return [
+    `Shorten these ${TRANSLATIONS[language].target} texts from a UX research report so that each one fits its slide.`,
+    '',
+    'Rules:',
+    '- Keep the meaning and the language. Keep names, numbers, percentages and dates unchanged.',
+    '- Keep the HTML tags exactly where they are.',
+    '- Each value has a hard character limit:',
+    ...items.map((item) => `- "${item.id}": at most ${item.max} characters`),
+    '- Reply with only the JSON object: the same keys, the shortened values, nothing before or after it.',
+    '',
+    JSON.stringify(Object.fromEntries(items.map((item) => [item.id, translated[item.id]])), null, 2),
+  ].join('\n');
+}
+
+// Reads Claude's reply to a shortening request: the shortened values by key.
+function parseShortened(reply) {
+  const start = reply.indexOf('{');
+  const end = reply.lastIndexOf('}');
+  let values;
+  try {
+    values = JSON.parse(reply.slice(start, end + 1));
+  } catch {
+    throw new Error('This is not Claude’s reply. Paste the whole reply, including the { } brackets.');
+  }
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === 'string'));
 }
 
 // A copy of the pages with the translated text in place.

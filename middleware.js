@@ -3,8 +3,12 @@
  * Visitors without a valid login cookie get the Birreports sign-in page instead of the site.
  * The shared username and password are not in the code: they come from the Vercel environment
  * variables BASIC_AUTH_USER and BASIC_AUTH_PASSWORD (set them for Production and Preview).
- * Without them nobody gets in. The cookie holds an HMAC of the username keyed with the password,
- * so changing the password signs everyone out.
+ * Without them nobody gets in. The cookie holds its expiry time and an HMAC of the username and that
+ * time, keyed with the password: it stops working after SESSION_SECONDS, can't be extended by hand,
+ * and changing the password signs everyone out.
+ * Wrong passwords are answered slowly, and after MAX_FAILURES in a row from one address that address
+ * waits LOCK_SECONDS. The count lives in the memory of the server instance that answers, so it is a
+ * brake, not a hard limit (a hard one would need a paid shared store).
  * Locally (python -m http.server) this file is not used, so localhost needs no password.
  */
 
@@ -14,29 +18,80 @@ const COOKIE = 'bir_auth';
 const SESSION_SECONDS = 12 * 60 * 60; // a working day
 const LOGIN_PATH = '/login';
 const PUBLIC_PATHS = ['/assets/logo-bir.svg']; // shown on the sign-in page itself
+const FAILURE_DELAY_MS = 1000; // every wrong password waits this long before the answer
+const MAX_FAILURES = 5;
+const LOCK_SECONDS = 15 * 60;
 
 const EYE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg>';
 
 const pass = () => new Response(null, { headers: { 'x-middleware-next': '1' } });
 
-async function sessionToken(user, password) {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', enc.encode(password), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const signature = await crypto.subtle.sign('HMAC', key, enc.encode(`bir-reports:${user}`));
-  return [...new Uint8Array(signature)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const enc = new TextEncoder();
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+async function hmac(secret, text) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, enc.encode(text)));
 }
+
+// Compares two strings in a time that does not depend on where they differ (both are hashed first,
+// so their lengths don't show either).
+async function sameText(a, b) {
+  const [x, y] = await Promise.all([a, b].map(async (text) => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(String(text ?? ''))))));
+  let diff = 0;
+  for (let i = 0; i < x.length; i += 1) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+// "<expiry in seconds>.<signature>": valid until the expiry, for this username and password only.
+async function sessionToken(user, password, expires = Math.floor(Date.now() / 1000) + SESSION_SECONDS) {
+  return `${expires}.${await hmac(password, `bir-reports:${user}:${expires}`)}`;
+}
+
+async function validSession(cookie, user, password) {
+  const [expires, signature] = String(cookie ?? '').split('.');
+  if (!/^\d+$/.test(expires || '') || Number(expires) < Date.now() / 1000) return false;
+  return sameText(signature, await hmac(password, `bir-reports:${user}:${expires}`));
+}
+
+// Wrong passwords by address: { count, until }. Best effort (see the top of the file).
+const failures = new Map();
+const clientAddress = (request) => (request.headers.get('x-forwarded-for') || '').split(',')[0].trim()
+  || request.headers.get('x-real-ip') || 'unknown';
+const lockedFor = (address) => {
+  const entry = failures.get(address);
+  if (!entry || entry.until < Date.now()) return 0;
+  return entry.count >= MAX_FAILURES ? Math.ceil((entry.until - Date.now()) / 1000) : 0;
+};
+function noteFailure(address) {
+  const entry = failures.get(address);
+  const fresh = !entry || entry.until < Date.now();
+  failures.set(address, { count: fresh ? 1 : entry.count + 1, until: Date.now() + LOCK_SECONDS * 1000 });
+  if (failures.size > 5000) failures.delete(failures.keys().next().value); // keep memory bounded
+}
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 const readCookie = (request, name) => (request.headers.get('cookie') || '')
   .split(';').map((part) => part.trim().split('='))
   .find(([key]) => key === name)?.[1];
 
-// Only same-site paths, so the form can't be used to send people elsewhere.
-const safeNext = (value) => (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : '/');
+// Only paths on this site, so the form can't be used to send people elsewhere. Browsers read "\" as
+// "/", so "/\evil.com" would leave the site: such values, and anything that resolves to another
+// host, fall back to the home page.
+function safeNext(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || /[\\\s]/.test(value) || value.startsWith('//')) return '/';
+  try {
+    const url = new URL(value, 'https://birreports.invalid');
+    return url.origin === 'https://birreports.invalid' ? url.pathname + url.search + url.hash : '/';
+  } catch {
+    return '/';
+  }
+}
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function loginPage({ next = '/', error = '' } = {}) {
+function loginPage({ next = '/', error = '', status = error ? 401 : 200 } = {}) {
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -102,7 +157,7 @@ function loginPage({ next = '/', error = '' } = {}) {
 </body>
 </html>`;
   return new Response(html, {
-    status: error ? 401 : 200,
+    status,
     headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
@@ -113,24 +168,33 @@ export default async function middleware(request) {
 
   const { BASIC_AUTH_USER: user, BASIC_AUTH_PASSWORD: password } = process.env;
   const configured = Boolean(user && password);
-  const token = configured ? await sessionToken(user, password) : null;
 
   if (url.pathname === LOGIN_PATH && request.method === 'POST') {
     const form = await request.formData();
     const next = safeNext(form.get('next'));
-    if (!configured || form.get('user') !== user || form.get('password') !== password) {
+    const address = clientAddress(request);
+    const locked = lockedFor(address);
+    if (locked) {
+      const minutes = Math.ceil(locked / 60);
+      return loginPage({ next, error: `Too many wrong attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, status: 429 });
+    }
+    const [userOk, passwordOk] = await Promise.all([sameText(form.get('user'), user), sameText(form.get('password'), password)]);
+    if (!configured || !userOk || !passwordOk) {
+      noteFailure(address);
+      await wait(FAILURE_DELAY_MS);
       return loginPage({ next, error: 'The username or password is incorrect.' });
     }
+    failures.delete(address);
     return new Response(null, {
       status: 303,
       headers: {
         location: next,
-        'set-cookie': `${COOKIE}=${token}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
+        'set-cookie': `${COOKIE}=${await sessionToken(user, password)}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
       },
     });
   }
 
-  if (configured && readCookie(request, COOKIE) === token) {
+  if (configured && await validSession(readCookie(request, COOKIE), user, password)) {
     return url.pathname === LOGIN_PATH ? Response.redirect(new URL('/', url), 303) : pass();
   }
   return loginPage({ next: url.pathname === LOGIN_PATH ? '/' : url.pathname + url.search });

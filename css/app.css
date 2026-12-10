@@ -85,14 +85,14 @@ svg { width: 14px; height: 14px; }
 .editor h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 18px; font-size: 15px; }
 .editor h2 span { padding: 2px 6px; border-radius: 5px; background: var(--g100); color: var(--g500); font-size: 11px; }
 .field { margin-bottom: 14px; }
-.field > label:not(.upload), .field-head label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--g700); }
+.field > label, .field-head label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--g700); }
 .field-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .field-head label { flex: 1; margin: 0; }
 .count { font-size: 11px; color: var(--g400); font-variant-numeric: tabular-nums; }
 /* Errors: a single-input field is marked as a whole (.field.invalid); inputs inside composite fields
    (links, lists, rainbow sheets) are marked one by one with .bad, so filled siblings stay neutral. */
 .field.invalid > input, .field.invalid > textarea, .field.invalid > .input-toggle input,
-.field.invalid > .rt-wrap .rt, .field.invalid .upload,
+.field.invalid > .rt-wrap .rt,
 .field input.bad, .field textarea.bad, .field select.bad, .rt-wrap.bad .rt { border-color: var(--red); }
 .field .link-inputs input.bad { background: #fef2f2; }
 .status-picker.bad button, .rb-chip.bad { border-color: var(--red); }
@@ -101,7 +101,6 @@ svg { width: 14px; height: 14px; }
 .field.off input { background: var(--g100); color: var(--g400); }
 
 
-.img-tools { margin-top: 8px; }
 .segmented { display: flex; padding: 2px; border-radius: 8px; background: var(--g100); }
 .segmented button { flex: 1; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--g500); font-size: 12px; font-weight: 500; }
 .segmented button:hover { color: var(--black); }
@@ -219,13 +218,6 @@ svg { width: 14px; height: 14px; }
 .limit-note { margin-top: 5px; font-size: 11px; font-weight: 500; color: var(--amber); }
 .rb-input { flex: 1; min-width: 0; }
 
-.upload { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px dashed var(--g300); border-radius: 8px; cursor: pointer; }
-.upload:hover, .upload.over { border-color: var(--black); }
-.upload input { display: none; }
-.upload .thumb { width: 56px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 5px; background: var(--g100) center / cover no-repeat; color: var(--g400); }
-.upload .thumb svg { width: 18px; height: 18px; }
-.upload .txt { flex: 1; font-size: 12px; color: var(--g500); }
-.upload .txt b { color: var(--black); font-weight: 600; }
 
 /* Modals */
 .modal-bg { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; background: rgba(0, 0, 0, .4); backdrop-filter: blur(2px); }
@@ -262,6 +254,11 @@ svg { width: 14px; height: 14px; }
 .translation-step .field { margin: 0; }
 .translation-step textarea { min-height: 64px; font-size: 12px; }
 .modal.small:has(.translation-step) { width: min(480px, 94vw); }
+.shorten { margin-top: 10px; padding: 10px; border-radius: 8px; background: var(--g100); }
+.shorten-text { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--red); }
+.shorten-list { margin: 0 0 8px; padding-left: 18px; font-size: 12px; line-height: 1.6; color: var(--g700); }
+.shorten-list span { color: var(--red); font-weight: 600; }
+.shorten .link-btn { display: inline; font-size: 12px; color: var(--black); }
 .versions.invalid .error-text { display: block; }
 
 /* Wireflow: Figma prototype link, token, arrow labels */
@@ -274,6 +271,11 @@ svg { width: 14px; height: 14px; }
 .proto-flow-head .list-handle svg { width: 14px; height: 14px; }
 .proto-status { display: flex; align-items: center; gap: 8px; }
 .proto-status .txt { flex: 1; font-size: 12px; color: var(--g500); line-height: 1.4; }
+.proto-status .txt.error { color: var(--red); }
+.proto-choose { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--g700); }
+.proto-choose select { height: 36px; padding: 0 32px 0 10px; border: 1px solid var(--g200); border-radius: 8px; appearance: none; -webkit-appearance: none; outline: none; cursor: pointer; font: inherit; color: var(--black);
+  background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 14px; }
+.proto-choose select:focus { border-color: var(--black); }
 .proto-status .btn { flex: none; height: 30px; font-size: 12px; }
 .proto-flow.busy .proto-status .txt { color: var(--black); }
 .proto-flow.busy .proto-status .txt::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px;
@@ -388,3 +390,6 @@ svg { width: 14px; height: 14px; }
 .field .tbl-card-values input { height: 28px; padding: 0 6px; font-size: 12px; }
 .tbl-card-values input::-webkit-inner-spin-button, .tbl-card-values input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .tbl-card input[type="number"] { text-align: right; }
+
+/* Saving failed: stays until a save works again */
+#saveWarning { position: fixed; left: 50%; top: 12px; z-index: 60; transform: translateX(-50%); max-width: min(640px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 10px; background: var(--red); color: var(--white); font-size: 12px; font-weight: 600; line-height: 1.4; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }

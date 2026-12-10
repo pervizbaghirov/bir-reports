@@ -62,8 +62,6 @@
 
 .wf-image { position: absolute; left: 50px; top: 134px; width: 1820px; height: 926px; display: grid; place-items: center; overflow: hidden; }
 
-/* User image inside a fixed slot: always centered; the fit mode comes from the editor (see imageAttrs) */
-.slot-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; }
 .wf-image span { font-size: 28px; font-weight: 500; color: #a1a1aa; }
 /* Each screen in a phone mockup: a dark frame with rounded corners (sizes set per diagram scale) */
 .wf-screen { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;
