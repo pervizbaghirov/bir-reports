@@ -3,8 +3,8 @@
  * lead from one screen to another) as a .birflow file, which Birreports turns into a wireflow.
  * It runs inside Figma, so it needs no access token and no Figma API requests (no rate limits), and
  * the screen images never leave the computer: the plugin has no network access.
- * The same rules as the link import in Birreports (js/figma.js): at most 16 screens, read one step
- * away from the start at a time; only forward arrows are kept.
+ * At most 16 screens, read one step away from the start at a time; only forward arrows are kept.
+ * Long (scrolling) screens are cut to their top part in ui.html: a slide shows only that.
  */
 
 const MAX_SCREENS = 16;
@@ -108,8 +108,6 @@ figma.ui.onmessage = async (msg) => {
     } catch (e) {
       figma.ui.postMessage({ type: 'error', text: e.message || String(e) });
     }
-  } else if (msg.type === 'close') {
-    figma.closePlugin();
   }
 };
 

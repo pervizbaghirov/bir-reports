@@ -264,7 +264,7 @@ svg { width: 14px; height: 14px; }
 .shorten .link-btn { display: inline; font-size: 12px; color: var(--black); }
 .versions.invalid .error-text { display: block; }
 
-/* Wireflow: Figma prototype link, token, arrow labels */
+/* Wireflow: flows (.birflow upload), screen range, arrow labels */
 .proto { display: flex; flex-direction: column; gap: 8px; }
 .proto-flow { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--g200); border-radius: 8px; }
 .proto-flow-head { display: flex; align-items: center; justify-content: space-between; min-height: 24px; font-size: 12px; font-weight: 600; color: var(--g700); }
@@ -282,7 +282,6 @@ svg { width: 14px; height: 14px; }
 .proto-flow.busy .proto-status .txt::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px;
   vertical-align: -1px; border: 2px solid var(--g300); border-top-color: var(--black); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.field-group { display: contents; }
 .link-btn { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--g500); font-size: 11px; text-decoration: underline; }
 .link-btn:hover { color: var(--black); }
 .proto-range { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }

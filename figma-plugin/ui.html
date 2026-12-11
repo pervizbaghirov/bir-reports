@@ -4,7 +4,11 @@
   h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
   p { margin: 0 0 12px; color: #6b6b6b; }
   label { display: block; margin-bottom: 6px; font-weight: 500; }
-  select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid #d4d4d4; border-radius: 8px; font: inherit; background: #fff; }
+  select { width: 100%; height: 36px; padding: 0 32px 0 10px; border: 1px solid #d4d4d4; border-radius: 8px; font: inherit; color: #000; outline: none;
+    appearance: none; -webkit-appearance: none; cursor: pointer; text-overflow: ellipsis;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 14px; }
+  select:hover { border-color: #a3a3a3; }
+  select:focus { border-color: #000; }
   button { width: 100%; height: 38px; margin-top: 12px; border: 0; border-radius: 8px; background: #000; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { background: #bdbdbd; cursor: default; }
   #status { min-height: 20px; margin-top: 10px; color: #6b6b6b; }
@@ -21,7 +25,7 @@
 
 <script>
   const $ = (s) => document.querySelector(s);
-  let fileName = '';
+  const MAX_RATIO = 2.5; // height ÷ width kept of a screen: a slide never shows more (phones are ≤ 2.4)
   let busy = false;
 
   const setStatus = (text, error = false) => {
@@ -44,18 +48,35 @@
     $('#export').disabled = busy || !choices.length;
   }
 
-  // PNG bytes -> data URL, in chunks (a whole screen at once is too big for String.fromCharCode).
-  function dataUrl(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return `data:image/png;base64,${btoa(binary)}`;
+  const readDataUrl = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('A screen image could not be saved.'));
+    reader.readAsDataURL(blob);
+  });
+
+  // PNG bytes -> data URL. A long (scrolling) screen keeps only its top part, which the slide shows.
+  async function screenImage(bytes) {
+    const blob = new Blob([bytes], { type: 'image/png' });
+    const bitmap = await createImageBitmap(blob);
+    const height = Math.min(bitmap.height, Math.round(bitmap.width * MAX_RATIO));
+    if (height === bitmap.height) return readDataUrl(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    return readDataUrl(await new Promise((resolve) => canvas.toBlob(resolve, 'image/png')));
   }
+
+  const fileNameOf = (flow) => `${(flow.flowName || 'flow').replace(/^Selected: /, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'flow'}.birflow`;
 
   const protoUrl = (flow) => (flow.fileKey
     ? `https://www.figma.com/proto/${flow.fileKey}/${encodeURIComponent(flow.fileName || 'Prototype')}?page-id=${encodeURIComponent(flow.page)}&node-id=${encodeURIComponent(flow.start.replace(/:/g, '-'))}&starting-point-node-id=${encodeURIComponent(flow.start)}`
     : '');
 
-  function download(flow) {
+  async function download(flow) {
+    const screens = [];
+    for (const s of flow.screens) screens.push({ id: s.id, name: s.name, w: s.w, h: s.h, image: await screenImage(s.bytes) });
     const file = {
       format: 'birflow',
       version: 1,
@@ -64,16 +85,17 @@
       flowName: flow.flowName,
       start: flow.start,
       more: flow.more,
-      screens: flow.screens.map((s) => ({ id: s.id, name: s.name, w: s.w, h: s.h, image: dataUrl(s.bytes) })),
+      screens,
       edges: flow.edges,
     };
     const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${(flow.flowName || 'flow').replace(/^Selected: /, '').replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'flow'}.birflow`;
+    a.download = fileNameOf(flow);
     document.body.append(a);
     a.click();
     a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     setStatus(`Saved ${a.download}: ${file.screens.length} screen${file.screens.length === 1 ? '' : 's'}, ${file.edges.length} arrow${file.edges.length === 1 ? '' : 's'}${flow.more ? ' (first 16 screens)' : ''}.`);
   }
 
@@ -90,14 +112,14 @@
     const msg = e.data.pluginMessage;
     if (!msg) return;
     if (msg.type === 'choices') {
-      fileName = msg.file;
       showChoices(msg.choices);
     } else if (msg.type === 'progress') {
       setStatus(msg.text);
     } else if (msg.type === 'flow') {
-      busy = false;
-      $('#export').disabled = false;
-      download(msg.flow);
+      setStatus('Saving the file…');
+      download(msg.flow)
+        .catch((err) => setStatus(err.message || String(err), true))
+        .finally(() => { busy = false; $('#export').disabled = false; });
     } else if (msg.type === 'error') {
       busy = false;
       $('#export').disabled = false;

@@ -29,7 +29,6 @@ function parseFigmaUrl(raw) {
   return { key, start: nodeId('starting-point-node-id') || nodeId('node-id'), page: nodeId('page-id') };
 }
 
-
 // The flow's device, from the usual width of its frames: phone frames are narrower than 600 px,
 // tablet frames narrower than 1100 px, anything wider is web.
 function flowDevice(screens) {
@@ -60,7 +59,7 @@ async function storedImage(src, view) {
     const el = new Image();
     el.crossOrigin = 'anonymous';
     el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Could not load a screen image from Figma.'));
+    el.onerror = () => reject(new FlowFileError('A screen image in the file could not be read. Export the flow again.'));
     el.src = src;
   });
   const scale = Math.min(1, FLOW_IMAGE_MAX / Math.max(view.w, view.h));
@@ -77,50 +76,65 @@ async function storedImage(src, view) {
 }
 
 
-// The flow in a .birflow file from the Birreports Wireflow Figma plugin (figma-plugin/), as the
-// field stores it. Arrow labels written before for the same arrows are kept.
-async function importFlowFile(file, previous = {}, onStep = () => {}) {
+// A problem with the uploaded file itself, shown to the user as it is (other errors are bugs).
+class FlowFileError extends Error {}
+const NOT_A_FLOW_FILE = 'This is not a .birflow file. Export the flow with the Birreports Wireflow plugin in Figma.';
+
+// The contents of a .birflow file from the Birreports Wireflow Figma plugin (figma-plugin/), checked.
+// `source` names the flow (Figma file and start screen), so the same flow is not added twice.
+async function readFlowFile(file) {
   let data;
-  try { data = JSON.parse(await file.text()); } catch { data = null; }
-  const ok = data && data.format === 'birflow' && Array.isArray(data.screens) && data.screens.length
-    && Array.isArray(data.edges) && data.screens.every((s) => s && s.id && s.w > 0 && s.h > 0 && /^data:image\//.test(s.image || ''));
-  if (!ok) throw new Error('This is not a .birflow file. Export the flow with the Birreports Wireflow plugin in Figma.');
-  const screensIn = data.screens.slice(0, FLOW_MAX_SCREENS).map((s) => ({ id: String(s.id), name: String(s.name || 'Screen'), w: s.w, h: s.h, image: s.image }));
-  const ids = new Set(screensIn.map((s) => s.id));
+  try { data = JSON.parse(await file.text()); } catch { throw new FlowFileError(NOT_A_FLOW_FILE); }
+  const size = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
+  const ok = data && data.format === 'birflow' && Array.isArray(data.screens) && data.screens.length && Array.isArray(data.edges)
+    && data.screens.every((s) => s && s.id && size(s.w) && size(s.h) && /^data:image\//.test(s.image || ''));
+  if (!ok) throw new FlowFileError(NOT_A_FLOW_FILE);
+  const start = String(data.start || data.screens[0].id);
+  const fileId = parseFigmaUrl(data.url)?.key || String(data.fileName || '');
+  return { data, start, source: fileId ? `${fileId}|${start}` : '' };
+}
+
+// The flow of a checked .birflow file, as the field stores it. Arrow labels written before for the
+// same arrows are kept. Only arrows that can be drawn are kept: each pair once, never to itself.
+async function flowFromFile({ data, start, source }, fileName, previous = {}, onStep = () => {}) {
+  const seen = new Set();
+  const screensIn = data.screens.slice(0, FLOW_MAX_SCREENS)
+    .map((s) => ({ id: String(s.id), name: String(s.name || 'Screen'), w: s.w, h: s.h, image: s.image }))
+    .filter((s) => !seen.has(s.id) && seen.add(s.id));
   const device = flowDevice(screensIn);
   const view = deviceSize(screensIn, device);
   const labels = Object.fromEntries((previous.edges || []).map((e) => [`${e.from}>${e.to}`, e.label]));
+  const pairs = new Set();
   const edges = data.edges
-    .filter((e) => ids.has(String(e.from)) && ids.has(String(e.to)))
-    .map((e) => ({ from: String(e.from), to: String(e.to), label: labels[`${e.from}>${e.to}`] || '' }));
-  let loaded = 0;
+    .filter((e) => e && seen.has(String(e.from)) && seen.has(String(e.to)) && String(e.from) !== String(e.to))
+    .map((e) => ({ from: String(e.from), to: String(e.to) }))
+    .filter((e) => !pairs.has(`${e.from}>${e.to}`) && pairs.add(`${e.from}>${e.to}`))
+    .map((e) => ({ ...e, label: labels[`${e.from}>${e.to}`] || '' }));
   onStep(`Loading screen images: 0 of ${screensIn.length}`);
   const screens = [];
   for (const s of screensIn) { // one at a time: the images are large
     // eslint-disable-next-line no-await-in-loop
     screens.push({ id: s.id, name: s.name, w: view.w, h: view.h, image: await storedImage(s.image, view) });
-    loaded += 1;
-    onStep(`Loading screen images: ${loaded} of ${screensIn.length}`);
+    onStep(`Loading screen images: ${screens.length} of ${screensIn.length}`);
   }
-  const url = typeof data.url === 'string' && parseFigmaUrl(data.url) ? data.url : '';
-  const start = String(data.start || screens[0].id);
   return {
-    url, builtFrom: url, builtStart: start, start: ids.has(start) ? start : screens[0].id, device, screens, edges,
-    more: Boolean(data.more) || data.screens.length > FLOW_MAX_SCREENS, imported: file.name,
+    source, builtStart: start, start: seen.has(start) ? start : screens[0].id, device, screens, edges,
+    more: Boolean(data.more) || data.screens.length > FLOW_MAX_SCREENS, imported: fileName,
   };
 }
-
 
 /* ---------- Editor input ---------- */
 
 // Uploads in progress, by flow: { step, started }. Kept outside the form, so leaving the page and
 // coming back still shows the progress.
 const activeBuilds = new Map();
-// The last upload error of a flow, shown until another file is uploaded.
+// The last upload error of a flow ({ message } or { twin }: the flow it duplicates), shown until
+// another file is uploaded. A duplicate's message names the twin's place now, and goes with it.
 const buildErrors = new WeakMap();
+const duplicateMessage = (twin, flows) => `This flow is already on the page as Flow ${flows.indexOf(twin) + 1}.`;
 
 const formatBuilt = (flow) => `${DEVICES[deviceOf(flow)].label} · ${flow.screens.length} screen${flow.screens.length === 1 ? '' : 's'}, ${flow.edges.length} arrow${flow.edges.length === 1 ? '' : 's'}`;
-const emptyFlow = () => ({ url: '', builtFrom: '', start: '', screens: [], edges: [] });
+const emptyFlow = () => ({ start: '', screens: [], edges: [] });
 
 // One block per flow and "+ Add flow".
 // onChange(flows, structural): structural rebuilds the form. current() returns the field's value now
@@ -194,7 +208,9 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
   const setError = (text) => { setStatus(text); status.classList.add('error'); };
   const idle = () => {
     status.classList.remove('error');
-    if (buildErrors.has(flow)) return setError(buildErrors.get(flow));
+    const error = buildErrors.get(flow);
+    if (error?.twin && !current().includes(error.twin)) buildErrors.delete(flow); // the twin was removed
+    else if (error) return setError(error.twin ? duplicateMessage(error.twin, current()) : error.message);
     if (!flow.screens.length) return setStatus('No flow uploaded yet.');
     return setStatus(`${formatBuilt(flow)}${flow.more ? ` (first ${FLOW_MAX_SCREENS} screens)` : ''}${flow.imported ? ` · ${flow.imported}` : ''}`);
   };
@@ -228,23 +244,23 @@ function createFlowBlock(field, flow, index, flows, onChange, current) {
     buildErrors.delete(flow);
     watchBuild();
     try {
-      const built = await importFlowFile(file, flow, (text) => { entry.step = text; });
+      const read = await readFlowFile(file);
+      const twin = read.source && current().find((f) => f !== flow && f.source === read.source);
+      if (twin) { buildErrors.set(flow, { twin }); return; }
+      const built = await flowFromFile(read, file.name, flow, (text) => { entry.step = text; });
       if (!current().includes(flow)) return; // the flow was removed meanwhile
-      const key = parseFigmaUrl(built.url)?.key;
-      const twin = key ? current().findIndex((f) => f !== flow && parseFigmaUrl(f.url)?.key === key && f.builtStart === built.builtStart) : -1;
-      if (twin >= 0) throw new Error(`This flow is already on the page as Flow ${twin + 1}.`);
-      ['choices', 'choicesFor', 'pick', 'range'].forEach((k) => delete flow[k]);
-      Object.assign(flow, built);
-      activeBuilds.delete(flow);
-      onChange(current(), true);
+      // The screen range stays as far as the new flow has the screens.
+      const n = built.screens.length;
+      const keep = flow.range && { from: Math.min(flow.range.from, n), to: Math.min(flow.range.to, n) };
+      ['choices', 'choicesFor', 'pick', 'builtFrom'].forEach((k) => delete flow[k]);
+      Object.assign(flow, built, { range: keep && !(keep.from === 1 && keep.to === n) ? keep : null });
       showToast(`Wireflow uploaded: ${formatBuilt(built)}`);
     } catch (e) {
-      console.error(e);
-      activeBuilds.delete(flow);
-      buildErrors.set(flow, e.message);
-      if (current().includes(flow)) onChange(current(), true); // the form shows the error (also if it was redrawn)
+      if (!(e instanceof FlowFileError)) console.error(e); // a bug: the user gets a plain message
+      buildErrors.set(flow, { message: e instanceof FlowFileError ? e.message : 'This file could not be read. Export the flow again with the Birreports Wireflow plugin.' });
     } finally {
       activeBuilds.delete(flow);
+      if (current().includes(flow)) onChange(current(), true); // the form shows the result (also if it was redrawn)
     }
   });
   $('.proto-remove', el)?.addEventListener('click', () => onChange(flows.filter((f) => f !== flow), true));

@@ -27,8 +27,8 @@
  *              addable  starts absent: an "Add" button adds it (then it is required), a delete icon removes it
  *              removable starts present (required) but can be removed with a delete icon and added back (`addLabel`)
  *              legend   (type) true/false: the Success / Challenging / Fail legend, removed and added back with buttons
- *              prototype (type) Figma prototype links (flows); each flow's screens and connections are read
- *                       from Figma (see figma.js) and drawn as a wireflow diagram on a slide of its own;
+ *              prototype (type) Figma prototype flows; each flow's screens and connections come from a
+ *                       .birflow file of the Figma plugin (see figma.js) and are drawn on a slide of its own;
  *                       max = number of flows, labelMax = arrow label limit
  *              screens  (type) 1 to `max` screens chosen from the screen list: the wireflows' screens and
  *                       uploaded screenshots (screenLibrary in app.js); stored as screen ids
@@ -1079,24 +1079,21 @@ const TEMPLATES = [
         max: 6,
         labelMax: 20,
         hint: 'The wireflow shows the screens of the prototype flow and the connections between them. Every flow gets a slide of its own.',
-        default: [{ url: '', builtFrom: '', start: '', screens: [], edges: [] }], // more flows can be added, up to `max`
+        default: [{ start: '', screens: [], edges: [] }], // more flows can be added, up to `max`
       },
       {
         key: 'links',
-        label: 'Other links',
+        label: 'Links',
         type: 'links',
         max: 3,
         titleMax: 25,
-        default: [], // added on demand, shown next to the Figma link on every Wireflow slide
+        default: [], // added on demand, shown on every Wireflow slide (for example, the Figma prototype link)
       },
     ],
     split: (d) => (d.flows?.length ? d.flows : [{}]).map((flow) => ({ ...d, flow })),
     render: (d) => {
       const proto = d.flow || {};
-      const links = [
-        ...(proto.url ? [{ title: slideText('Figma link'), url: proto.url }] : []),
-        ...(d.links || []),
-      ];
+      const links = d.links || [];
       return `
       ${bgShapes()}
       <div class="wf-head">
@@ -1107,7 +1104,7 @@ const TEMPLATES = [
         </div>
       </div>
       <div class="wf-image">
-        ${proto.screens?.length ? flowDiagram(proto) : '<span>The wireflow is built from the Figma prototype link</span>'}
+        ${proto.screens?.length ? flowDiagram(proto) : '<span>Upload the .birflow file of the flow exported from Figma</span>'}
       </div>`;
     },
   },

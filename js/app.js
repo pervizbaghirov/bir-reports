@@ -96,17 +96,16 @@ state.pages.forEach((page) => TEMPLATE_BY_ID[page.tpl].fields.forEach((f) => {
   if (f.type !== 'list' || !f.statuses) return;
   page.data[f.key] = page.data[f.key].map((item) => (typeof item === 'string' ? { text: item, status: '' } : item));
 }));
-// Wireflow once had a links field with preset titles and an uploaded image. Now the Figma links are
-// flows of their own (each flow's diagram is built from its link) and the other links start empty.
+// Wireflow once had a links field with preset titles and an uploaded image. Now the screens come from
+// flows (.birflow files) and the links are the user's own, without the preset titles.
 const OLD_LINK_TITLES = ['Useberry prototype link', 'Figma link (Verified)', 'Figma link (Unverified)'];
 state.pages.filter((p) => p.tpl === 'wireflow').forEach((page) => {
   const { data } = page;
   if (data.prototype) { data.flows = [data.prototype]; delete data.prototype; } // one flow, while in testing
   if (data.flows) return;
   const links = (data.links || []).filter((link) => link.url.trim() || (link.title.trim() && !OLD_LINK_TITLES.includes(link.title)));
-  const figma = links.find((link) => parseFigmaUrl(link.url));
-  data.flows = [{ ...structuredClone(TEMPLATE_BY_ID.wireflow.fields[0].default[0]), url: figma?.url || '' }];
-  data.links = links.filter((link) => link !== figma).slice(0, 3);
+  data.flows = structuredClone(TEMPLATE_BY_ID.wireflow.fields[0].default);
+  data.links = links.slice(0, 3);
   delete data.image;
   delete data.imageFit;
 });
