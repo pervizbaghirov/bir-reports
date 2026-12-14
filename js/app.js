@@ -122,6 +122,9 @@ state.pages.filter((p) => p.tpl === 'chartGroupedBars').forEach(({ data }) => {
   (data.categories || []).forEach((group) => Object.keys(group).filter((key) => /^v\d+$/.test(key)).forEach((key) => delete group[key]));
 });
 
+// Rainbow sheets once had a Figma prototype link; the table's first header cell now just says "Task name".
+state.pages.filter((p) => p.tpl === 'rainbow').forEach(({ data }) => (data.sheets || []).forEach((sheet) => delete sheet.link));
+
 // Detailed Information (both types) once had an uploaded image; it now shows screens from the screen
 // list. An old image is kept in the list (not chosen: it was made for the whole slot).
 state.pages.filter((p) => ['detailedInfo1', 'detailedInfo2'].includes(p.tpl)).forEach((page) => {
@@ -592,7 +595,6 @@ function taskInfoError(field, info, index, count, data) {
 
 function rainbowSheetError(field, sheet, index, count) {
   const name = count > 1 ? `Sheet ${index + 1}: ` : '';
-  if (!normalizeUrl(sheet.link)) return `${name}enter a valid Figma prototype link`;
   if (!sheet.participants.length) return `${name}select the number of participants`;
   if (sheet.participants.some((p) => !p.info.trim())) return `${name}fill in the information for every participant`;
   if (!sheet.tasks.length) return `${name}add at least 1 task`;
@@ -1075,7 +1077,7 @@ function createStatusPicker(statuses, item) {
   return el;
 }
 
-// Rainbow sheets. Per sheet, in order: the prototype link, a dropdown for the number of participants,
+// Rainbow sheets. Per sheet, in order: a dropdown for the number of participants,
 // then (once a number is chosen) Participant information, Tasks and Color selection.
 function createRainbowInput(field, sheets, onChange, parts) {
   const el = document.createElement('div');
@@ -1092,9 +1094,6 @@ function createRainbowInput(field, sheets, onChange, parts) {
           <b>Sheet ${s + 1}</b>
           <button type="button" class="icon-btn" data-remove-sheet title="Remove sheet">${ICONS.trash}</button>
         </div>` : ''}
-      <label class="rb-label">Figma prototype link</label>
-      <input class="rb-link" placeholder="https://figma.com/proto/..." inputmode="url">
-
       <label class="rb-label">Number of participants</label>
       <select class="rb-count">
         <option value="" disabled ${count ? '' : 'selected'}>Select the number of participants</option>
@@ -1139,13 +1138,6 @@ function createRainbowInput(field, sheets, onChange, parts) {
         </div>` : ''}`;
 
     // Text inputs get their values via JS (no HTML escaping needed) and save without rebuilding the form.
-    const link = $('.rb-link', card);
-    link.value = sheet.link;
-    link.addEventListener('input', () => { sheet.link = link.value; onChange(sheets); });
-    link.addEventListener('change', () => {
-      const normalized = normalizeUrl(link.value);
-      if (normalized && normalized !== link.value) { link.value = sheet.link = normalized; onChange(sheets); }
-    });
     $('.rb-count', card).addEventListener('change', (e) => {
       const next = Number(e.target.value);
       sheet.participants = Array.from({ length: next }, (_, i) => sheet.participants[i] || { info: '' });
@@ -1176,7 +1168,6 @@ function createRainbowInput(field, sheets, onChange, parts) {
       watchCharLimit(input);
       trackPart(parts, `task-${s}-${t}`, input, () => !sheet.tasks[t].text.trim());
     });
-    trackPart(parts, `link-${s}`, link, () => !normalizeUrl(sheet.link));
     trackPart(parts, `count-${s}`, $('.rb-count', card), () => !sheet.participants.length);
     // Result chips are only marked once errors are revealed (page left or PDF attempted).
     $$('.rb-chip', card).forEach((chip) => {
@@ -1643,7 +1634,7 @@ function createScreenBoard(field, data, screens, commit, place) {
   el.tabIndex = -1;
   el.innerHTML = `
     <div class="shot-panel">
-      <div class="shots-head">Layout</div>
+      <div class="shots-head">Frame</div>
       <div class="shot-tools">
         <div class="segmented">
           <button type="button" data-tool="move">Move</button>

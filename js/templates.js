@@ -55,7 +55,7 @@ const SLIDE_TEXT_AZ = {
   Hypotheses: 'Fərziyyələr',
   'Research Questions': 'Tədqiqat sualları',
   'Rainbow Sheet': 'Rainbow cədvəli',
-  'Figma link': 'Figma linki',
+  'Task name': 'Tapşırığın adı',
   Success: 'Uğurlu',
   Challenging: 'Çətin',
   Fail: 'Uğursuz',
@@ -601,7 +601,7 @@ const screensHtml = (data, field, screens = chosenScreens(data, field)) => {
 };
 
 
-/* ---------- Charts (optional pages): pie, donut, grouped bars ---------- */
+/* ---------- Charts (optional pages): pie, donut, bars, grouped bars ---------- */
 
 // Chart colors, in order (the first series or slice gets the first).
 const CHART_COLORS = ['#EDA9B7', '#46699E', '#F8DCA8', '#E3E3E3', '#8FB0D9', '#C9879A', '#7FB7A8', '#F2B999', '#2F4A73', '#B7A9D6'];
@@ -793,6 +793,44 @@ function groupedBars(d) {
     </div>`;
 }
 
+/* Bars: one bar per series, its value written above it, with the same value axis (0 to 100%) and
+   legend as grouped bars. The values need not add up to 100%. */
+const BARS = { bar: 120, slot: 200 };
+function barsLayout(d, withSide = chartSideShown(d)) {
+  const end = 50 + 1820;
+  const natural = GB.x + Math.max(1, (d.bars || []).length) * BARS.slot;
+  const max = withSide ? 50 + (1820 * 2) / 3 : end;
+  const right = Math.min(max, Math.max(GB.x + GB.minPlot, natural));
+  const sideX = right + GB.sideGap;
+  return { right, sideX, sideWidth: end - sideX };
+}
+
+function barsChart(d) {
+  const bars = d.bars.map((b, i) => ({ ...b, color: CHART_COLORS[i % CHART_COLORS.length] }));
+  const { x, ticks } = GB;
+  const { right } = barsLayout(d);
+  const bottom = CH_BOTTOM - gbLegendHeight(bars.length, right - 50) - 40;
+  const top = GB.top + 40; // room for the value above a full bar
+  const height = bottom - top;
+  const slot = (right - x) / Math.max(1, bars.length);
+  const bar = Math.min(BARS.bar, slot * 0.6);
+  const tickLabels = Array.from({ length: ticks }, (_, i) => `<p class="ch-tick" style="top:${bottom - (height * (i + 1)) / ticks - 16}px">${fmt((100 * (i + 1)) / ticks)}</p>`);
+  const marks = bars.map((b, i) => {
+    const h = (Math.max(0, num(b.value)) / 100) * height;
+    const left = x + i * slot + (slot - bar) / 2;
+    return `<div class="ch-bar" style="left:${left}px; top:${bottom - h}px; width:${bar}px; height:${h}px; background:${b.color}"></div>
+      <p class="ch-cat" style="left:${x + i * slot}px; top:${bottom - h - 40}px; width:${slot}px">${b.value === '' ? '' : fmt(b.value)}</p>`;
+  });
+  return `
+    <div class="ch-axis-y" style="left:${x}px; top:${top - 20}px; height:${height + 20}px"></div>
+    <div class="ch-axis-x" style="left:${x - 40}px; top:${bottom}px; width:${right - x + 40}px"></div>
+    <div class="ch-ticks" style="width:${x - 50 - 16}px">${tickLabels.join('')}</div>
+    ${marks.join('')}
+    <div class="ch-legend row" style="left:50px; bottom:${1080 - CH_BOTTOM}px; width:${right - 50}px">
+      ${bars.map((b) => `<div class="ch-legend-item"><i class="dot" style="background:${b.color}"></i><span data-ellipsis>– ${escapeHtml(b.label)}</span></div>`).join('')}
+    </div>`;
+}
+
 // New chart pages start empty: the fewest rows the table allows, to be filled in.
 const emptySlices = () => [{ label: '', value: '' }, { label: '', value: '' }];
 
@@ -848,6 +886,10 @@ const TEMPLATE_PREVIEWS = {
   chartDonut: {
     title: 'Delivery choice', subtitle: 'Courier leads', notes: '<ul><li>Most users chose a courier.</li></ul>', center: '100%',
     slices: [{ label: 'Courier', value: 40 }, { label: 'Pickup', value: 25 }, { label: 'Locker', value: 10 }, { label: 'Store', value: 25 }],
+  },
+  chartBars: {
+    title: 'Preferred payment method', subtitle: 'Card leads', notes: '<ul><li>Participants could choose more than one.</li></ul>',
+    bars: [{ label: 'Card', value: 75 }, { label: 'Cash', value: 30 }, { label: 'QR', value: 55 }, { label: 'Transfer', value: 20 }],
   },
   chartGroupedBars: {
     title: 'Task success by month', subtitle: 'Success grows', notes: '<ul><li>Card payments rise every month.</li></ul>',
@@ -940,11 +982,11 @@ function rbTaskLines(text) {
 }
 
 const newRainbowTask = (participants) => ({ text: '', results: Array(participants).fill('') });
-const newRainbowSheet = () => ({ link: '', participants: [], tasks: [newRainbowTask(0)] }); // participant count is chosen first
+const newRainbowSheet = () => ({ participants: [], tasks: [newRainbowTask(0)] }); // participant count is chosen first
 
 const rbHeadRow = (sheet) => `
   <div class="rb-row rb-head">
-    <a class="rb-cell rb-first" href="${escapeHtml(normalizeUrl(sheet.link))}" target="_blank" rel="noopener">${slideText('Figma link')}</a>
+    <div class="rb-cell rb-first">${slideText('Task name')}</div>
     ${sheet.participants.map((p) => `<div class="rb-cell">${withBreaks(p.info)}</div>`).join('')}
   </div>`;
 
@@ -1320,6 +1362,19 @@ const TEMPLATES = [
       sliceField(emptySlices()),
     ],
     render: pieRender(true),
+  },
+  {
+    id: 'chartBars',
+    name: 'Chart: Bars',
+    fields: [
+      ...chartTextFields((data) => ({ width: barsLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
+      {
+        key: 'bars', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, columns: sliceColumns, positive: true,
+        hint: 'Values are percentages; each is written above its bar. They do not need to add up to 100%.',
+        default: [{ label: '', value: '' }],
+      },
+    ],
+    render: (d) => `${chartHead(d)}${barsChart(d)}${chartSideShown(d) ? chartSide(d, { x: barsLayout(d).sideX, y: CH_TOP, width: barsLayout(d).sideWidth }) : ''}`,
   },
   {
     id: 'chartGroupedBars',
