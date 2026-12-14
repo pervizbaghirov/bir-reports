@@ -19,9 +19,6 @@
 .cover-shape-2 { left: 74.07px; top: 397.84px; }
 .cover-logo { position: absolute; left: 50px; top: 50px; width: 227.998px; height: 114.004px; }
 
-.cover-brands { position: absolute; top: 72px; right: 50px; display: flex; gap: 40px; align-items: center; }
-.cover-brands span { display: flex; align-items: center; height: 70px; }
-.cover-brands .overhang { position: relative; align-items: flex-end; height: 45.5px; margin-bottom: 24.5px; }
 
 .cover-headline { position: absolute; left: 50px; top: 412px; width: 1700px; display: flex; flex-direction: column; gap: 5px; line-height: 1.45; }
 .cover-title { font-size: 96px; font-weight: 700; }

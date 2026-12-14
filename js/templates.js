@@ -1068,17 +1068,11 @@ function paginateSummary(d) {
   }));
 }
 
-// Grey panel art shared by the Cover and Thank You slides: shapes, Bir logo and brand logos.
+// Grey panel art shared by the Cover and Thank You slides: shapes and the Bir logo.
 const coverFrame = () => `
   <img class="cover-shape cover-shape-1" src="assets/cover/bg-shape-1.svg" alt="">
   <img class="cover-shape cover-shape-2" src="assets/cover/bg-shape-2.svg" alt="">
-  <img class="cover-logo" src="assets/logo-bir.svg" alt="bir">
-  <div class="cover-brands">
-    <span><img src="assets/cover/logo-birbank.svg" alt="birbank"></span>
-    <span class="overhang"><img src="assets/cover/logo-m10.svg" alt="m10"></span>
-    <span><img src="assets/cover/logo-birmarket.svg" alt="birmarket"></span>
-    <span class="overhang"><img src="assets/cover/logo-million.svg" alt="million"></span>
-  </div>`;
+  <img class="cover-logo" src="assets/logo-bir.svg" alt="bir">`;
 
 const TEMPLATES = [
   {
