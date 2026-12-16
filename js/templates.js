@@ -656,7 +656,17 @@ const chartLegend = (items, { x, y }) => `
 
 /* Pie and donut: slices from the top, clockwise. Each slice has a line from its edge to its value
    beside the chart; values on one side are kept apart. */
-const PIE = { cx: 1250, cy: (CH_TOP + CH_BOTTOM) / 2, r: 260, hole: 0.55, reach: 260, minGap: 54 };
+const PIE = { cx: 1250, cy: (CH_TOP + CH_BOTTOM) / 2, r: 260, hole: 0.55, reach: 260, minGap: 54, font: 26 };
+const PIE_FONT = '400 26px Inter'; // .ch-svg text
+// A slice's caption: its value and name, "51% (Name)", cut to `width` px as "51% (Na…)", or just
+// the value when there is no name or no room for one.
+function pieCaption(value, name, width) {
+  const full = `${value} (${name})`;
+  if (!name || textWidth(full, PIE_FONT) <= width) return name ? full : value;
+  const room = width - textWidth(`${value} ()`, PIE_FONT);
+  if (room < textWidth('A…', PIE_FONT)) return value;
+  return `${value} (${fitLine(name, room, PIE_FONT)})`;
+}
 
 function pieChart(d, { donut = false } = {}) {
   const slices = d.slices.map((s, i) => ({ ...s, v: Math.max(0, num(s.value)), color: CHART_COLORS[i % CHART_COLORS.length] }));
@@ -691,7 +701,7 @@ function pieChart(d, { donut = false } = {}) {
     }
     const mid = (a0 + a1) / 2;
     const [px, py] = pt(mid, r);
-    labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, px, py, y: py, color: s.color, text: fmt(s.value) });
+    labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, px, py, y: py, color: s.color, value: `${num(s.value)}%`, name: String(s.label || '').trim() });
   });
   // Captions on each side, top to bottom, at least minGap apart (closer when many share a side),
   // then moved up where they would run below the chart area.
@@ -705,8 +715,14 @@ function pieChart(d, { donut = false } = {}) {
   const lines = labels.map((l) => {
     const end = cx + l.side * (r + PIE.reach);
     const bend = l.px + l.side * 24;
+    // The caption ("51% (Name)") grows from the outer end toward the chart and stops 14px before
+    // the circle or the bend of its line, whichever is further out; a long name ends with "…".
+    const top = l.y - 12 - PIE.font;
+    const near = Math.min(Math.max(cy, top), l.y - 12); // the caption's row closest to the center
+    const edge = Math.abs(near - cy) < r ? Math.sqrt(r * r - (near - cy) ** 2) : 0;
+    const inner = l.side > 0 ? Math.max(bend, cx + edge) + 14 : Math.min(bend, cx - edge) - 14;
     return `<path d="M${l.px} ${l.py} L${bend} ${l.y} H${end}" stroke="${l.color}" class="ch-leader"/>
-      <text x="${end}" y="${l.y - 12}" text-anchor="${l.side > 0 ? 'end' : 'start'}">${l.text}</text>`;
+      <text x="${end}" y="${l.y - 12}" text-anchor="${l.side > 0 ? 'end' : 'start'}">${escapeHtml(pieCaption(l.value, l.name, Math.abs(end - inner)))}</text>`;
   });
   return `
     <svg class="ch-svg" viewBox="0 0 1920 1080" style="width:1920px; height:1080px">
@@ -722,9 +738,12 @@ const sliceColumns = [
   { key: 'label', label: 'Legend', errorLabel: 'name', type: 'text', max: 28, placeholder: 'Name' }, // what fits on one legend line
   { key: 'value', label: 'Value, %', type: 'number' },
 ];
+// Pie and donut slices: the name is also written after the value beside the slice (cut with "…"
+// where it would reach the chart), and ends with "…" in the legend where the line runs out.
+const pieSliceColumns = [{ ...sliceColumns[0], max: 50 }, sliceColumns[1]];
 const sliceField = (defaults) => ({
-  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: CHART_MAX, columns: sliceColumns, positive: true, total: 100,
-  hint: 'Values are percentages and must add up to 100%; each is written beside its slice.', default: defaults,
+  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: CHART_MAX, columns: pieSliceColumns, positive: true, total: 100,
+  hint: 'Values are percentages and must add up to 100%; each is written beside its slice with its name.', default: defaults,
 });
 // Pie pages: the subtitle and descriptions start 40px under the legend, so their room depends on the slices.
 const pieSide = (data) => {
