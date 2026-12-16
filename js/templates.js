@@ -643,35 +643,65 @@ const chartSide = (d, { x, y, width }) => {
   </div>`;
 };
 
-// Legend: a color swatch, a dash and the name, one per line (a name never wraps).
-// More than 6 names get smaller swatches and gaps, more than 12 smaller still, so up to 15 fit.
-const LEGEND = { row: 52, gap: 20, width: 560, compact: { row: 40, gap: 12 }, dense: { row: 28, gap: 8 } };
-const legendSize = (n) => (n > 12 ? LEGEND.dense : n > 6 ? LEGEND.compact : LEGEND);
-const legendClass = (n) => (n > 12 ? ' dense' : n > 6 ? ' compact' : '');
-const legendHeight = (n) => n * legendSize(n).row + Math.max(0, n - 1) * legendSize(n).gap;
-const chartLegend = (items, { x, y }) => `
-  <div class="ch-legend${legendClass(items.length)}" style="left:${x}px; top:${y}px; width:${LEGEND.width}px">
-    ${items.map((it) => `<div class="ch-legend-item"><i style="background:${it.color}"></i><span data-ellipsis>– ${escapeHtml(it.label)}</span></div>`).join('')}
-  </div>`;
+/* Pie and donut: slices from the top, clockwise, with no legend: each slice has a line from its
+   edge to its caption, "51% (Name)", beside the chart. A caption wraps onto more lines, never cut
+   (names are at most 50 characters). Captions on one side are kept apart; when they don't fit the
+   height, their font gets smaller. The subtitle and descriptions, when shown, take a column on the
+   left and the chart is centered in the rest; without them it is centered on the slide. */
+const PIE = {
+  side: 400, // width of the subtitle and descriptions column
+  caption: 290, // width of a caption
+  reach: 56, // from the circle to its captions
+  hole: 0.55, // donut hole, of the radius
+  fonts: [26, 22, 18], // caption sizes, the largest whose captions fit
+  gap: 12, // between captions on one side
+};
 
-/* Pie and donut: slices from the top, clockwise. Each slice has a line from its edge to its value
-   beside the chart; values on one side are kept apart. */
-const PIE = { cx: 1250, cy: (CH_TOP + CH_BOTTOM) / 2, r: 260, hole: 0.55, reach: 260, minGap: 54, font: 26 };
-const PIE_FONT = '400 26px Inter'; // .ch-svg text
-// A slice's caption: its value and name, "51% (Name)", cut to `width` px as "51% (Na…)", or just
-// the value when there is no name or no room for one.
-function pieCaption(value, name, width) {
-  const full = `${value} (${name})`;
-  if (!name || textWidth(full, PIE_FONT) <= width) return name ? full : value;
-  const room = width - textWidth(`${value} ()`, PIE_FONT);
-  if (room < textWidth('A…', PIE_FONT)) return value;
-  return `${value} (${fitLine(name, room, PIE_FONT)})`;
+// Lines of `text` at most `width` px wide in `font`, broken between words (inside a word only when
+// the word alone is wider).
+function wrapLines(text, width, font) {
+  const lines = [];
+  let line = '';
+  String(text).split(/\s+/).filter(Boolean).forEach((word) => {
+    const next = line ? `${line} ${word}` : word;
+    if (textWidth(next, font) <= width) { line = next; return; }
+    if (line) lines.push(line);
+    line = '';
+    let rest = word;
+    while (textWidth(rest, font) > width && rest.length > 1) {
+      let cut = rest.length - 1;
+      while (cut > 1 && textWidth(rest.slice(0, cut), font) > width) cut -= 1;
+      lines.push(rest.slice(0, cut));
+      rest = rest.slice(cut);
+    }
+    line = rest;
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+// Center and radius of the chart: as large as its captions on both sides and the height allow.
+function pieGeometry(d) {
+  const left = chartSideShown(d) ? 50 + PIE.side + 50 : 50;
+  const width = 1870 - left;
+  const r = Math.min((width - 2 * (PIE.caption + PIE.reach + 20)) / 2, (CH_BOTTOM - CH_TOP) / 2 - 30);
+  return { cx: left + width / 2, cy: (CH_TOP + CH_BOTTOM) / 2, r };
+}
+
+// Captions on one side, top to bottom, near their slices but kept apart and within the chart area.
+function placeCaptions(list) {
+  list.sort((a, b) => a.y - b.y);
+  list.forEach((l, i) => { if (i) l.y = Math.max(l.y, list[i - 1].y + (list[i - 1].h + l.h) / 2 + PIE.gap); });
+  let limit = CH_BOTTOM;
+  for (let i = list.length - 1; i >= 0; i -= 1) { list[i].y = Math.min(list[i].y, limit - list[i].h / 2); limit = list[i].y - list[i].h / 2 - PIE.gap; }
+  let floor = CH_TOP;
+  list.forEach((l) => { l.y = Math.max(l.y, floor + l.h / 2); floor = l.y + l.h / 2 + PIE.gap; });
 }
 
 function pieChart(d, { donut = false } = {}) {
   const slices = d.slices.map((s, i) => ({ ...s, v: Math.max(0, num(s.value)), color: CHART_COLORS[i % CHART_COLORS.length] }));
   const total = slices.reduce((sum, s) => sum + s.v, 0);
-  const { cx, cy, r } = PIE;
+  const { cx, cy, r } = pieGeometry(d);
   const inner = donut ? r * PIE.hole : 0;
   const pt = (a, rad) => [cx + rad * Math.cos(a), cy + rad * Math.sin(a)];
   let angle = -Math.PI / 2;
@@ -700,33 +730,35 @@ function pieChart(d, { donut = false } = {}) {
         : `<path d="M${cx} ${cy} L${x0} ${y0} A${r} ${r} 0 ${large} 1 ${x1} ${y1} Z" fill="${s.color}"/>`);
     }
     const mid = (a0 + a1) / 2;
-    const [px, py] = pt(mid, r);
-    labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, px, py, y: py, color: s.color, value: `${num(s.value)}%`, name: String(s.label || '').trim() });
+    const name = String(s.label || '').trim();
+    labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, mid, color: s.color, text: name ? `${num(s.value)}% (${name})` : `${num(s.value)}%` });
   });
-  // Captions on each side, top to bottom, at least minGap apart (closer when many share a side),
-  // then moved up where they would run below the chart area.
-  [1, -1].forEach((side) => {
-    const list = labels.filter((l) => l.side === side).sort((a, b) => a.y - b.y);
-    const gap = Math.min(PIE.minGap, (CH_BOTTOM - CH_TOP - 20) / Math.max(1, list.length));
-    list.forEach((l, i) => { if (i && l.y - list[i - 1].y < gap) l.y = list[i - 1].y + gap; });
-    let limit = CH_BOTTOM;
-    for (let i = list.length - 1; i >= 0; i -= 1) { list[i].y = Math.min(list[i].y, limit); limit = list[i].y - gap; }
+
+  // The largest font whose captions fit the height on both sides.
+  const sides = [1, -1].map((side) => labels.filter((l) => l.side === side));
+  let size;
+  let lineH;
+  PIE.fonts.some((f) => {
+    size = f;
+    lineH = Math.round(f * 1.3);
+    labels.forEach((l) => { l.lines = wrapLines(l.text, PIE.caption, `400 ${f}px Inter`); l.h = l.lines.length * lineH; });
+    return sides.every((list) => list.reduce((sum, l) => sum + l.h + PIE.gap, -PIE.gap) <= CH_BOTTOM - CH_TOP);
   });
-  const lines = labels.map((l) => {
-    const end = cx + l.side * (r + PIE.reach);
-    const bend = l.px + l.side * 24;
-    // The caption ("51% (Name)") grows from the outer end toward the chart and stops 14px before
-    // the circle or the bend of its line, whichever is further out; a long name ends with "…".
-    const top = l.y - 12 - PIE.font;
-    const near = Math.min(Math.max(cy, top), l.y - 12); // the caption's row closest to the center
-    const edge = Math.abs(near - cy) < r ? Math.sqrt(r * r - (near - cy) ** 2) : 0;
-    const inner = l.side > 0 ? Math.max(bend, cx + edge) + 14 : Math.min(bend, cx - edge) - 14;
-    return `<path d="M${l.px} ${l.py} L${bend} ${l.y} H${end}" stroke="${l.color}" class="ch-leader"/>
-      <text x="${end}" y="${l.y - 12}" text-anchor="${l.side > 0 ? 'end' : 'start'}">${escapeHtml(pieCaption(l.value, l.name, Math.abs(end - inner)))}</text>`;
+  labels.forEach((l) => { [, l.y] = pt(l.mid, r); });
+  sides.forEach(placeCaptions);
+
+  const captions = labels.map((l) => {
+    const [px, py] = pt(l.mid, r);
+    const [ex, ey] = pt(l.mid, r + 18); // the line leaves the slice straight out, then turns to the caption
+    const x = cx + l.side * (r + PIE.reach);
+    const first = l.y - l.h / 2 + lineH * 0.76; // first baseline
+    return `<path d="M${px} ${py} L${ex} ${ey} L${x - l.side * 10} ${l.y}" stroke="${l.color}" class="ch-leader"/>
+      <text x="${x}" text-anchor="${l.side > 0 ? 'start' : 'end'}" style="font-size:${size}px">${l.lines
+        .map((line, i) => `<tspan x="${x}" y="${first + i * lineH}">${escapeHtml(line)}</tspan>`).join('')}</text>`;
   });
   return `
     <svg class="ch-svg" viewBox="0 0 1920 1080" style="width:1920px; height:1080px">
-      ${parts.join('')}${lines.join('')}
+      ${parts.join('')}${captions.join('')}
     </svg>
     ${donut && isShown(d, { key: 'center' }) && d.center?.trim() ? `
       <div class="ch-center" style="left:${cx - inner}px; top:${cy - inner}px; width:${inner * 2}px; height:${inner * 2}px">
@@ -738,22 +770,17 @@ const sliceColumns = [
   { key: 'label', label: 'Legend', errorLabel: 'name', type: 'text', max: 28, placeholder: 'Name' }, // what fits on one legend line
   { key: 'value', label: 'Value, %', type: 'number' },
 ];
-// Pie and donut slices: the name is also written after the value beside the slice (cut with "…"
-// where it would reach the chart), and ends with "…" in the legend where the line runs out.
-const pieSliceColumns = [{ ...sliceColumns[0], max: 50 }, sliceColumns[1]];
+// Pie and donut slices have no legend: the name is written after the value beside the slice.
+const pieSliceColumns = [{ ...sliceColumns[0], label: 'Name', max: 50 }, sliceColumns[1]];
 const sliceField = (defaults) => ({
   key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: CHART_MAX, columns: pieSliceColumns, positive: true, total: 100,
   hint: 'Values are percentages and must add up to 100%; each is written beside its slice with its name.', default: defaults,
 });
-// Pie pages: the subtitle and descriptions start 40px under the legend, so their room depends on the slices.
-const pieSide = (data) => {
-  const y = CH_TOP + legendHeight((data.slices || []).length) + 40;
-  return { y, width: LEGEND.width, height: CH_BOTTOM - y };
-};
+// Pie pages: the subtitle and descriptions take the left column, from the top of the chart area.
+const pieSide = () => ({ y: CH_TOP, width: PIE.side, height: CH_BOTTOM - CH_TOP });
 const pieRender = (donut) => (d) => `
   ${chartHead(d)}
-  ${chartLegend(d.slices.map((s, i) => ({ label: s.label, color: CHART_COLORS[i % CHART_COLORS.length] })), { x: 50, y: CH_TOP })}
-  ${chartSide(d, { x: 50, y: pieSide(d).y, width: LEGEND.width })}
+  ${chartSideShown(d) ? chartSide(d, { x: 50, y: CH_TOP, width: PIE.side }) : ''}
   ${pieChart(d, { donut })}`;
 
 /* Grouped bars: one group per category, one bar per series, with a value axis on the left and the

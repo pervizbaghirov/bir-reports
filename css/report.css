@@ -180,9 +180,4 @@
 .ch-bar { position: absolute; border-radius: 6px 6px 0 0; }
 .ch-cat { position: absolute; text-align: center; font-size: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ch-legend-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ch-legend.compact { gap: 12px; }
-.ch-legend.compact .ch-legend-item i { width: 40px; height: 40px; border-radius: 10px; }
-.ch-legend.dense { gap: 8px; }
-.ch-legend.dense .ch-legend-item { font-size: 20px; line-height: 28px; }
-.ch-legend.dense .ch-legend-item i { width: 28px; height: 28px; border-radius: 8px; }
 .ch-legend.row .ch-legend-item { max-width: 280px; } /* a long series name ends with … */
