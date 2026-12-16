@@ -604,7 +604,11 @@ const screensHtml = (data, field, screens = chosenScreens(data, field)) => {
 /* ---------- Charts (optional pages): pie, donut, bars, grouped bars ---------- */
 
 // Chart colors, in order (the first series or slice gets the first).
-const CHART_COLORS = ['#EDA9B7', '#46699E', '#F8DCA8', '#E3E3E3', '#8FB0D9', '#C9879A', '#7FB7A8', '#F2B999', '#2F4A73', '#B7A9D6'];
+const CHART_COLORS = [
+  '#EDA9B7', '#46699E', '#F8DCA8', '#E3E3E3', '#8FB0D9', '#C9879A', '#7FB7A8', '#F2B999', '#2F4A73', '#B7A9D6',
+  '#D96C82', '#6E8FC4', '#E8C27A', '#BDBDBD', '#5C86B8',
+];
+const CHART_MAX = 15; // slices or series of a chart, one color each
 const num = (v) => (Number.isFinite(Number(v)) && v !== '' ? Math.min(100, Number(v)) : 0); // percentages, 0 to 100
 const fmt = (v) => `${escapeHtml(String(num(v)))}%`; // every chart value is a percentage
 const tableColumns = (field, data) => (typeof field.columns === 'function' ? field.columns(data) : field.columns);
@@ -640,12 +644,13 @@ const chartSide = (d, { x, y, width }) => {
 };
 
 // Legend: a color swatch, a dash and the name, one per line (a name never wraps).
-// More than 6 names get smaller swatches and gaps, so up to 10 still leave room below.
-const LEGEND = { row: 52, gap: 20, width: 560, compact: { row: 40, gap: 12 } };
-const legendSize = (n) => (n > 6 ? LEGEND.compact : LEGEND);
+// More than 6 names get smaller swatches and gaps, more than 12 smaller still, so up to 15 fit.
+const LEGEND = { row: 52, gap: 20, width: 560, compact: { row: 40, gap: 12 }, dense: { row: 28, gap: 8 } };
+const legendSize = (n) => (n > 12 ? LEGEND.dense : n > 6 ? LEGEND.compact : LEGEND);
+const legendClass = (n) => (n > 12 ? ' dense' : n > 6 ? ' compact' : '');
 const legendHeight = (n) => n * legendSize(n).row + Math.max(0, n - 1) * legendSize(n).gap;
 const chartLegend = (items, { x, y }) => `
-  <div class="ch-legend${items.length > 6 ? ' compact' : ''}" style="left:${x}px; top:${y}px; width:${LEGEND.width}px">
+  <div class="ch-legend${legendClass(items.length)}" style="left:${x}px; top:${y}px; width:${LEGEND.width}px">
     ${items.map((it) => `<div class="ch-legend-item"><i style="background:${it.color}"></i><span data-ellipsis>– ${escapeHtml(it.label)}</span></div>`).join('')}
   </div>`;
 
@@ -688,10 +693,14 @@ function pieChart(d, { donut = false } = {}) {
     const [px, py] = pt(mid, r);
     labels.push({ side: Math.cos(mid) >= 0 ? 1 : -1, px, py, y: py, color: s.color, text: fmt(s.value) });
   });
-  // Captions on each side, top to bottom, at least minGap apart.
+  // Captions on each side, top to bottom, at least minGap apart (closer when many share a side),
+  // then moved up where they would run below the chart area.
   [1, -1].forEach((side) => {
     const list = labels.filter((l) => l.side === side).sort((a, b) => a.y - b.y);
-    list.forEach((l, i) => { if (i && l.y - list[i - 1].y < PIE.minGap) l.y = list[i - 1].y + PIE.minGap; });
+    const gap = Math.min(PIE.minGap, (CH_BOTTOM - CH_TOP - 20) / Math.max(1, list.length));
+    list.forEach((l, i) => { if (i && l.y - list[i - 1].y < gap) l.y = list[i - 1].y + gap; });
+    let limit = CH_BOTTOM;
+    for (let i = list.length - 1; i >= 0; i -= 1) { list[i].y = Math.min(list[i].y, limit); limit = list[i].y - gap; }
   });
   const lines = labels.map((l) => {
     const end = cx + l.side * (r + PIE.reach);
@@ -714,7 +723,7 @@ const sliceColumns = [
   { key: 'value', label: 'Value, %', type: 'number' },
 ];
 const sliceField = (defaults) => ({
-  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: 10, columns: sliceColumns, positive: true, total: 100,
+  key: 'slices', label: 'Slices', type: 'table', rowLabel: 'Slice', min: 2, max: CHART_MAX, columns: sliceColumns, positive: true, total: 100,
   hint: 'Values are percentages and must add up to 100%; each is written beside its slice.', default: defaults,
 });
 // Pie pages: the subtitle and descriptions start 40px under the legend, so their room depends on the slices.
@@ -1363,7 +1372,7 @@ const TEMPLATES = [
     fields: [
       ...chartTextFields((data) => ({ width: barsLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
       {
-        key: 'bars', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, columns: sliceColumns, positive: true,
+        key: 'bars', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: CHART_MAX, columns: sliceColumns, positive: true,
         hint: 'Values are percentages; each is written above its bar. They do not need to add up to 100%.',
         default: [{ label: '', value: '' }],
       },
@@ -1376,7 +1385,7 @@ const TEMPLATES = [
     fields: [
       ...chartTextFields((data) => ({ width: gbLayout(data, true).sideWidth, height: CH_BOTTOM - CH_TOP })),
       {
-        key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: 10, rerender: true, rowIds: true,
+        key: 'series', label: 'Series', type: 'table', rowLabel: 'Series', rowPlural: 'Series', min: 1, max: CHART_MAX, rerender: true, rowIds: true,
         prunes: 'categories', // a removed series' values are removed from the groups too
         columns: [{ key: 'name', label: 'Name (in the legend)', errorLabel: 'name', type: 'text', max: 15, placeholder: 'Name' }],
         default: [{ id: 's1', name: '' }],
